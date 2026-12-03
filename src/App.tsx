@@ -755,16 +755,6 @@ const disguiseText = (text: string | number | undefined, type: 'name' | 'mrn' | 
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [isAuthReady, setIsAuthReady] = useState(!AUTH_GATE_ENABLED);
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authRole, setAuthRole] = useState('Physician');
-  const [authInstitute, setAuthInstitute] = useState('');
-  const [isSignUp, setIsSignUp] = useState(false);
-  const [isResetMode, setIsResetMode] = useState(false);
-  const [resetSent, setResetSent] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [hasCustomLogo, setHasCustomLogo] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isDisguised, setIsDisguised] = useState(() => {
@@ -788,17 +778,6 @@ export default function App() {
   const [privacyPolicyContent, setPrivacyPolicyContent] = useState(defaultContent.privacyPolicy || '');
   const [isEditingContent, setIsEditingContent] = useState(false);
   const [currentView, setCurrentView] = useState<'dashboard' | 'library' | 'research' | 'nexus' | 'clinical-reasoning' | 'ehr-integration' | 'plugin-settings' | 'pricing' | 'privacy-policy' | 'calculators'>('dashboard');
-  const [showTroubleshoot, setShowTroubleshoot] = useState(false);
-
-  useEffect(() => {
-    let timer: any;
-    if (!isAuthReady) {
-      timer = setTimeout(() => setShowTroubleshoot(true), 15000);
-    } else {
-      setShowTroubleshoot(false);
-    }
-    return () => clearTimeout(timer);
-  }, [isAuthReady]);
 
   useEffect(() => {
     if (!user) return;
@@ -1129,47 +1108,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!AUTH_GATE_ENABLED) return;
-    const checkRedirect = async () => {
-      try {
-        const result = await getRedirectResult(auth);
-        if (result) {
-          console.log("Successfully logged in via redirect");
-        }
-      } catch (error: any) {
-        console.error("Redirect auth error:", error);
-        if (error.code === 'auth/credential-already-in-use') {
-          setAuthError("Email already in use with a different provider.");
-        } else if (error.code === 'auth/internal-error') {
-          setAuthError("Auth system error. Please try again.");
-        } else if (error.message) {
-          setAuthError(error.message);
-        }
-      }
-    };
-    checkRedirect();
-  }, []);
-
-  useEffect(() => {
     const handleGoHome = () => {
       setCurrentView('dashboard');
       setActivePatientId(null);
     };
     window.addEventListener('go-home', handleGoHome);
     return () => window.removeEventListener('go-home', handleGoHome);
-  }, []);
-
-  useEffect(() => {
-    if (!AUTH_GATE_ENABLED) {
-      setIsAuthReady(true);
-      setIsLoading(false);
-      return;
-    }
-    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setIsAuthReady(true);
-    });
-    return () => unsubscribeAuth();
   }, []);
 
   useEffect(() => {
@@ -1239,17 +1183,16 @@ export default function App() {
   }, [user, deviceId]);
 
   useEffect(() => {
-    if (!user || !isAuthReady) return;
+    if (!AUTH_GATE_ENABLED || !user) return;
     
     // Clean up any checkout parameters from URL without performing mutations
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('upgrade_success') === 'true' || urlParams.get('checkout_success') === 'true') {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
-  }, [user, isAuthReady]);
+  }, [user]);
 
   useEffect(() => {
-    if (!isAuthReady) return;
     if (!AUTH_GATE_ENABLED) {
       try {
         const raw = localStorage.getItem('auramd_local_patients_v1');
@@ -1329,10 +1272,9 @@ export default function App() {
     });
 
     return () => unsubscribeSnapshot();
-  }, [user, isAuthReady]);
+  }, [user]);
 
   useEffect(() => {
-    if (!isAuthReady) return;
     if (!AUTH_GATE_ENABLED) {
       try {
         const raw = localStorage.getItem('auramd_local_library_v1');
@@ -1356,11 +1298,11 @@ export default function App() {
       console.error("Error fetching library items:", error);
     });
     return () => unsubscribe();
-  }, [user, isAuthReady]);
+  }, [user]);
 
   // Real-time Global Broadcasts
   useEffect(() => {
-    if (!user || !isAuthReady) return;
+    if (!AUTH_GATE_ENABLED || !user) return;
     const broadcastsRef = collection(db, 'broadcasts');
     const q = query(broadcastsRef);
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -1373,16 +1315,12 @@ export default function App() {
       handleFirestoreError(error, OperationType.LIST, 'broadcasts');
     });
     return () => unsubscribe();
-  }, [user, isAuthReady]);
+  }, [user]);
 
   // Real-time Broadcast Messages (Peer Discussion)
   useEffect(() => {
-    if (!user || !isAuthReady) {
+    if (!AUTH_GATE_ENABLED || !user || !selectedBroadcastId) {
       if (!selectedBroadcastId) setActiveBroadcastMessages([]);
-      return;
-    }
-    if (!selectedBroadcastId) {
-      setActiveBroadcastMessages([]);
       return;
     }
     const messagesRef = collection(db, 'broadcasts', selectedBroadcastId, 'messages');
@@ -1397,7 +1335,7 @@ export default function App() {
       handleFirestoreError(error, OperationType.LIST, `broadcasts/${selectedBroadcastId}/messages`);
     });
     return () => unsubscribe();
-  }, [user, isAuthReady, selectedBroadcastId]);
+  }, [user, selectedBroadcastId]);
 
   useEffect(() => {
     const handleMessage = async (event: MessageEvent) => {
@@ -2897,112 +2835,6 @@ Generated by AuraMD Ambient Pilot
     alert("Clinical note copied to clipboard!");
   };
 
-  if (isLoading || !isAuthReady) {
-    return (
-      <div className="min-h-screen bg-[#121417] flex flex-col items-center justify-center text-center p-6">
-        <div className="mb-8 flex flex-col items-center">
-          <h1 className="text-5xl font-bold tracking-tight whitespace-nowrap">
-            <span className="text-[#00FFFF]">Aura</span><span className="text-[#00FF00]">MD</span>
-          </h1>
-        </div>
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.5 }}
-          className="space-y-4"
-        >
-          <p className="text-cyan-400 font-mono text-xs uppercase tracking-[0.3em]">Your Pocket Physician companion</p>
-        </motion.div>
-        <div className="mt-12 w-48 h-1 bg-white/5 rounded-full overflow-hidden">
-          <motion.div 
-            initial={{ x: "-100%" }}
-            animate={{ x: "100%" }}
-            transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-            className="w-full h-full bg-cyan-500 shadow-[0_0_10px_#00e5ff]"
-          />
-        </div>
-        {authError && (
-          <div className="text-red-400 text-[10px] mt-8 max-w-xs text-center px-4 py-2 bg-red-500/10 border border-red-500/20 rounded-lg">
-            {authError}
-            <button 
-              onClick={() => window.location.reload()}
-              className="block mx-auto mt-2 text-cyan-400 hover:underline font-bold"
-            >
-              REFRESH TO RETRY
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const handleEmailAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isAuthLoading) return;
-    setIsAuthLoading(true);
-    setAuthError(null);
-    try {
-      if (isResetMode) {
-        await sendPasswordResetEmail(auth, authEmail);
-        setResetSent(true);
-        return;
-      }
-      
-      if (isSignUp) {
-        const userCredential = await createUserWithEmailAndPassword(auth, authEmail, authPassword);
-        // CRITICAL: Immediately initialize the usage document for the new user
-        const usageRef = doc(db, 'usage', userCredential.user.uid);
-        await setDoc(usageRef, {
-          id: userCredential.user.uid,
-          isPremium: false,
-          dailyCount: 0,
-          lastUsageDate: getStartOfWeek()
-        });
-        
-        await setDoc(doc(db, 'users', userCredential.user.uid), {
-          email: authEmail,
-          role: authRole,
-          institute: authInstitute,
-          createdAt: Date.now()
-        });
-      } else {
-        await signInWithEmailAndPassword(auth, authEmail, authPassword);
-      }
-    } catch (error: any) {
-      console.error('Auth error:', error);
-      let message = 'Authentication failed';
-      
-      if (isResetMode) {
-        message = 'Could not send reset email. Please check the address.';
-      } else if (error.code === 'auth/user-not-found') {
-        message = 'No account found with this email. Would you like to create one?';
-      } else if (error.code === 'auth/wrong-password') {
-        message = 'Incorrect password. Have you forgotten it?';
-      } else if (error.code === 'auth/invalid-credential') {
-        message = 'Invalid email or password. Please double-check your credentials.';
-      } else if (error.code === 'auth/email-already-in-use') {
-        message = 'An account already exists with this email. try signing in instead.';
-      } else if (error.code === 'auth/operation-not-allowed') {
-        message = `Access error: Sign-in method not enabled in Console.`;
-      } else if (error.code === 'auth/weak-password') {
-        message = 'Security warning: Password must be at least 6 characters.';
-      } else if (error.message) {
-        message = error.message;
-      }
-      
-      setAuthError(message);
-    } finally {
-      setIsAuthLoading(false);
-    }
-  };
-
-  const handleGoogleAuth = async () => {
-    // Google Auth removed by user request
-    setAuthError("Google Sign-In is temporarily disabled. Please use email/password.");
-  };
-
-
-
   return (
     <div className={cn(
       "min-h-screen flex bg-[#121417] text-[#ffffff] selection:bg-cyan-500/30",
@@ -3397,17 +3229,8 @@ Generated by AuraMD Ambient Pilot
                           )}
                         </div>
 
-                        {/* Logout & Footer */}
+                        {/* Footer */}
                         <div className="pt-2 border-t border-[#2c3137]">
-                          {user && (
-                            <button 
-                              onClick={() => { setIsBottomMenuOpen(false); signOut(auth); }}
-                              className="w-full py-2.5 px-3 bg-[#1e2226] hover:bg-red-500/10 text-[#ffffff] hover:text-red-400 rounded-xl transition-all font-bold text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 border border-[#2c3137] hover:border-red-500/30"
-                            >
-                              <LogOut className="w-3.5 h-3.5" />
-                              Sign Out
-                            </button>
-                          )}
                           <div className="mt-3 text-[9px] text-[#a1aab5] text-center space-y-1 opacity-60">
                             <p>Powered by Synapti-Flash Co AI</p>
                             <p className="flex items-center justify-center gap-1">
@@ -3526,15 +3349,6 @@ Generated by AuraMD Ambient Pilot
                         </div>
                       </button>
                     </div>
-                  )}
-                  {user && (
-                    <button 
-                      onClick={() => signOut(auth)}
-                      className="w-full py-2 px-3 bg-[#1e2226] hover:bg-[#2c3137] text-[#ffffff] rounded-lg transition-colors font-medium text-[10px] flex items-center justify-center gap-2 border border-[#2c3137]"
-                    >
-                      <LogOut className="w-3.5 h-3.5 text-[#a1aab5]" />
-                      Sign Out
-                    </button>
                   )}
                   <div className="space-y-1">
                     <p>Powered by Synapti-Flash Co AI</p>
