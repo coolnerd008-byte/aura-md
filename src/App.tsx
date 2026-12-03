@@ -69,7 +69,8 @@ import {
   CircleX,
   Lock,
   MoreVertical,
-  Mail
+  Mail,
+  Sliders
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
@@ -86,12 +87,15 @@ import {
   ResponsiveContainer
 } from 'recharts';
 
-import { ClinicalState, PatientProfile, ClinicalLabs, Vitals, Differential, ManagementStep, WhatIfSimulation, Broadcast, DiscussionMessage } from './types';
+import { ClinicalState, PatientProfile, ClinicalLabs, Vitals, Differential, ManagementStep, WhatIfSimulation, Broadcast, DiscussionMessage, AIPluginSettings } from './types';
 import { parseAmbientTranscript, fetchClinicalReasoning, interpretMedicalImage, compileTranscript, generateManuscript, generatePeerReply, analyzeVitalsTrend, generateSpeech, extractNotesFromImages } from './services/geminiService';
 import { checkUsageLimit, incrementUsage, FREE_WEEKLY_LIMIT, PRO_MONTHLY_LIMIT, validateUsagePeriod, getNextResetDate, getStartOfWeek } from './services/usageService';
 import { preloadCoreProtocols, getCachedProtocol, getOfflineStatus } from './services/offlineService';
 import { encryptData, decryptData, isEncrypted, hashKey } from './services/securityService';
+import { loadAIPluginSettings, saveAIPluginSettings } from './services/pluginSettingsService';
+import { AI_PROVIDER_CATALOG } from './constants/plugins';
 import MedicalCalculators from './components/Calculators';
+import PluginSettingsView from './components/PluginSettingsView';
 import { auth, db, googleProvider } from './firebase';
 import { signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import type { User } from 'firebase/auth';
@@ -670,10 +674,10 @@ const renderFormattedText = (text: string) => {
 
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(db, 'settings', 'content'));
   } catch (error) {
-    if(error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration. ");
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error("Please check your Firebase configuration.");
     }
   }
 }
@@ -759,18 +763,19 @@ export default function App() {
   });
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [runtimeConfig, setRuntimeConfig] = useState<{
-    GEMINI_API_KEY: string;
-    API_KEY: string;
     IS_DEV: boolean;
   }>({
-    GEMINI_API_KEY: "",
-    API_KEY: "",
     IS_DEV: false
   });
+  const [aiPluginSettings, setAiPluginSettings] = useState<AIPluginSettings>(() => loadAIPluginSettings());
+  const handleUpdatePluginSettings = (next: AIPluginSettings) => {
+    setAiPluginSettings(next);
+    saveAIPluginSettings(next);
+  };
   const [pricingContent, setPricingContent] = useState(defaultContent.pricing || '');
   const [privacyPolicyContent, setPrivacyPolicyContent] = useState(defaultContent.privacyPolicy || '');
   const [isEditingContent, setIsEditingContent] = useState(false);
-  const [currentView, setCurrentView] = useState<'dashboard' | 'library' | 'research' | 'nexus' | 'clinical-reasoning' | 'ehr-integration' | 'pricing' | 'privacy-policy' | 'calculators'>('dashboard');
+  const [currentView, setCurrentView] = useState<'dashboard' | 'library' | 'research' | 'nexus' | 'clinical-reasoning' | 'ehr-integration' | 'plugin-settings' | 'pricing' | 'privacy-policy' | 'calculators'>('dashboard');
   const [showTroubleshoot, setShowTroubleshoot] = useState(false);
 
   useEffect(() => {
@@ -824,48 +829,27 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    // Check for injected config first (from server.ts in production)
     const injectedEnv = (window as any).process?.env;
-    if (injectedEnv && (injectedEnv.GEMINI_API_KEY || injectedEnv.API_KEY)) {
-      console.log("Using injected runtime configuration");
+    if (injectedEnv && injectedEnv.IS_DEV !== undefined) {
       setRuntimeConfig({
-        GEMINI_API_KEY: injectedEnv.GEMINI_API_KEY || "",
-        API_KEY: injectedEnv.API_KEY || "",
         IS_DEV: injectedEnv.IS_DEV === true || injectedEnv.IS_DEV === 'true'
       });
     }
 
-    const fetchConfig = async (retries = 12) => {
+    const fetchConfig = async (retries = 6) => {
       try {
-        // Add a small delay for the server to be fully ready in dev mode, 
-        // but skip if we already have injected config
-        if (retries === 12 && !((window as any).process?.env?.GEMINI_API_KEY)) {
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        }
-        
         const response = await fetch('/api/config');
         if (!response.ok) {
-          const text = await response.text();
           throw new Error(`HTTP error! status: ${response.status}`);
         }
         const data = await response.json();
-        setRuntimeConfig(data);
+        setRuntimeConfig({ IS_DEV: Boolean(data?.IS_DEV) });
       } catch (error: any) {
-        // If we already have injected config, don't worry too much about fetch failure
-        const hasInjected = (window as any).process?.env?.GEMINI_API_KEY;
-        
-        if (!hasInjected || retries === 0) {
-          console.error('Error fetching runtime config:', error);
-        }
-        
         if (retries > 0) {
-          const delay = Math.min(1000 * Math.pow(2, 12 - retries), 5000);
-          if (!hasInjected) {
-            console.log(`Retrying config fetch in ${delay}ms... (${retries} left)`);
-          }
+          const delay = Math.min(1000 * Math.pow(2, 6 - retries), 5000);
           setTimeout(() => fetchConfig(retries - 1), delay);
-        } else if (!hasInjected) {
-          setAuthError(`Sync error: ${error.message || "Connection failed"}. Please check your connection and refresh.`);
+        } else {
+          console.error('Error fetching runtime config:', error);
         }
       }
     };
@@ -3273,6 +3257,18 @@ Generated by AuraMD Ambient Pilot
                 <Database className="w-5 h-5 shrink-0" />
                 {isSidebarOpen && <span className="text-sm font-medium whitespace-nowrap">EHR/ERP Integration</span>}
               </button>
+              <button 
+                onClick={() => { setActivePatientId(null); setCurrentView('plugin-settings'); }}
+                className={cn(
+                  "flex items-center rounded-xl transition-colors",
+                  isSidebarOpen ? "w-full gap-3 px-3 py-2.5" : "w-12 h-12 justify-center mx-auto",
+                  !activePatientId && currentView === 'plugin-settings' ? "bg-cyan-500/10 text-cyan-400" : "text-[#a1aab5] hover:bg-[#2c3137] hover:text-[#ffffff]"
+                )}
+                title={!isSidebarOpen ? "AI Plugins (Claude, Gemini, ChatGPT)" : undefined}
+              >
+                <Sliders className="w-5 h-5 shrink-0" />
+                {isSidebarOpen && <span className="text-sm font-medium whitespace-nowrap">AI Plugins</span>}
+              </button>
               {!isStandalone && (
                 <button 
                   id="nav-install-guide"
@@ -3437,6 +3433,13 @@ Generated by AuraMD Ambient Pilot
 
                         {/* Navigation Links */}
                         <div className="space-y-1">
+                          <button 
+                            onClick={() => { setIsBottomMenuOpen(false); setActivePatientId(null); setCurrentView('plugin-settings'); }}
+                            className="w-full flex items-center gap-3 px-3 py-2 text-[#a1aab5] hover:bg-[#2c3137] hover:text-[#d1d6dc] rounded-xl transition-colors text-sm font-medium"
+                          >
+                            <Sliders className="w-4 h-4" />
+                            AI Plugins
+                          </button>
                           <button 
                             onClick={() => { setIsBottomMenuOpen(false); setActivePatientId(null); setCurrentView('pricing'); }}
                             className="w-full flex items-center gap-3 px-3 py-2 text-[#a1aab5] hover:bg-[#2c3137] hover:text-[#d1d6dc] rounded-xl transition-colors text-sm font-medium"
@@ -3674,6 +3677,20 @@ Generated by AuraMD Ambient Pilot
               {subscriptionTier === 'free' ? 'Free' : 'Pro'} Tier Account
             </span>
           </div>
+
+          <button
+            onClick={() => { setActivePatientId(null); setCurrentView('plugin-settings'); }}
+            className={cn(
+              "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase transition-all border shrink-0",
+              !activePatient && currentView === 'plugin-settings'
+                ? "bg-cyan-500 text-white border-cyan-400 shadow-[0_0_10px_rgba(0,229,255,0.3)]"
+                : "bg-black/30 text-cyan-100 border-cyan-500/30 hover:bg-black/40"
+            )}
+            title="Configure Claude, Gemini, and ChatGPT Plugins"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>{AI_PROVIDER_CATALOG[aiPluginSettings.defaultProvider]?.name || 'Google Gemini'}</span>
+          </button>
 
           {/* HIPAA Disguise Toggle */}
           <button
@@ -4889,6 +4906,11 @@ Generated by AuraMD Ambient Pilot
                 </div>
               </div>
             </div>
+          ) : currentView === 'plugin-settings' ? (
+            <PluginSettingsView
+              settings={aiPluginSettings}
+              onUpdateSettings={handleUpdatePluginSettings}
+            />
           ) : null
         ) : (
           <div className="flex-1 flex overflow-hidden">
@@ -5849,6 +5871,22 @@ Generated by AuraMD Ambient Pilot
                       className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${autoNarrate ? 'bg-cyan-500' : 'bg-[#2c3137]'}`}
                     >
                       <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${autoNarrate ? 'translate-x-6' : 'translate-x-1'}`} />
+                    </button>
+                  </div>
+                  <div className="bg-[#1e2226] p-4 rounded-xl border border-[#2c3137] flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-white font-medium block">AI Plugins</span>
+                      <span className="text-xs text-[#a1aab5]">Configure Claude, Gemini, and ChatGPT engines</span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setIsSettingsOpen(false);
+                        setActivePatientId(null);
+                        setCurrentView('plugin-settings');
+                      }}
+                      className="px-3 py-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 rounded-lg text-xs font-bold transition-colors shrink-0"
+                    >
+                      Configure
                     </button>
                   </div>
                 </div>

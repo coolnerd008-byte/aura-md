@@ -173,3 +173,37 @@ export interface DiscussionMessage {
   message: string;
   timestamp: number;
 }
+
+export type AIProviderId = 'gemini' | 'claude' | 'chatgpt';
+
+export type AITaskCategory =
+  | 'ambientScribe'
+  | 'clinicalReasoning'
+  | 'medicalImaging'
+  | 'manuscript';
+
+export interface ProviderPluginConfig {
+  enabled: boolean;
+  model: string;
+  reasoningEffort: 'concise' | 'balanced' | 'comprehensive';
+  customSystemDirective: string;
+}
+
+export interface AIPluginSettings {
+  defaultProvider: AIProviderId;
+  taskRouting: Record<AITaskCategory, AIProviderId>;
+  clinicalGuardrails: {
+    strictEvidenceCitations: boolean;
+    zeroPiiMode: boolean;
+    specialtyPersona: string;
+  };
+  providers: Record<AIProviderId, ProviderPluginConfig>;
+}
+
+export interface PluginTestResult {
+  provider: AIProviderId;
+  model: string;
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}

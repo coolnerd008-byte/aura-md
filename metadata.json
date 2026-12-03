@@ -3,5 +3,8 @@
   "description": "A standalone ambient clinical decision support tool that turns spoken clinical summaries into structured management protocols, starting with DKA.",
   "requestFramePermissions": [
     "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }
