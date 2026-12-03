@@ -379,17 +379,32 @@ async function generateWithGemini(
     }
   }
 
-  const response = await ai.models.generateContent({
-    model,
-    contents,
-    config,
-  });
+  try {
+    const response = await ai.models.generateContent({
+      model,
+      contents,
+      config,
+    });
 
-  const text = response.text;
-  if (!text) {
-    throw new Error("Empty response returned from Google Gemini.");
+    const text = response.text;
+    if (!text) {
+      throw new Error("Empty response returned from Google Gemini.");
+    }
+    return expectJson ? stripJsonFences(text) : text;
+  } catch (err: any) {
+    const rawMsg = err?.message || String(err);
+    if (rawMsg.includes("PERMISSION_DENIED") || rawMsg.includes("403")) {
+      throw new Error(
+        "Google Generative Language API returned Permission Denied (403). Please verify that the Generative Language API is enabled on your Google Cloud Project or select an active key in AI Studio Settings > Secrets."
+      );
+    }
+    if (rawMsg.includes("RESOURCE_EXHAUSTED") || rawMsg.includes("429")) {
+      throw new Error(
+        "Gemini rate limit or quota reached (429). Please retry in a moment or select a billing-enabled key in Settings > Secrets."
+      );
+    }
+    throw err;
   }
-  return expectJson ? stripJsonFences(text) : text;
 }
 
 async function runUnifiedAI(opts: UnifiedGenerateOptions): Promise<string> {
@@ -1197,15 +1212,73 @@ export async function handleTestPlugin(
   model?: string
 ): Promise<{ provider: AIProviderId; model: string; ok: boolean; latencyMs: number; message: string }> {
   if (!VALID_PROVIDERS.includes(provider)) {
-    throw new Error("Invalid plugin provider.");
+    return {
+      provider,
+      model: model || "",
+      ok: false,
+      latencyMs: 0,
+      message: "Invalid plugin provider.",
+    };
   }
-  const resolvedModel = sanitizeModel(provider, model);
+
+  const resolvedModel = sanitizeModel(provider, model) || AI_PROVIDER_CATALOG[provider].models[0].id;
   const start = Date.now();
   const testPrompt = "Respond with exactly: AuraMD clinical plugin verified.";
   const system = "You are a medical AI plugin connectivity check. Reply briefly.";
 
-  if (provider === "claude") {
-    const reply = await generateWithClaude(resolvedModel, system, testPrompt);
+  try {
+    if (provider === "claude") {
+      if (!process.env.ANTHROPIC_API_KEY) {
+        return {
+          provider,
+          model: resolvedModel,
+          ok: false,
+          latencyMs: 0,
+          message: "Anthropic Claude plugin is not configured (ANTHROPIC_API_KEY missing in server environment).",
+        };
+      }
+      const reply = await generateWithClaude(resolvedModel, system, testPrompt);
+      return {
+        provider,
+        model: resolvedModel,
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: reply.slice(0, 120),
+      };
+    }
+
+    if (provider === "chatgpt") {
+      if (!process.env.OPENAI_API_KEY) {
+        return {
+          provider,
+          model: resolvedModel,
+          ok: false,
+          latencyMs: 0,
+          message: "OpenAI ChatGPT plugin is not configured (OPENAI_API_KEY missing in server environment).",
+        };
+      }
+      const reply = await generateWithChatGPT(resolvedModel, system, testPrompt);
+      return {
+        provider,
+        model: resolvedModel,
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: reply.slice(0, 120),
+      };
+    }
+
+    // Google Gemini
+    if (!process.env.GEMINI_API_KEY) {
+      return {
+        provider,
+        model: resolvedModel,
+        ok: false,
+        latencyMs: 0,
+        message: "Google Gemini is not configured. Please select an active key in AI Studio Settings > Secrets.",
+      };
+    }
+
+    const reply = await generateWithGemini(resolvedModel, system, testPrompt);
     return {
       provider,
       model: resolvedModel,
@@ -1213,25 +1286,24 @@ export async function handleTestPlugin(
       latencyMs: Date.now() - start,
       message: reply.slice(0, 120),
     };
-  }
+  } catch (err: any) {
+    const rawMsg = err?.message || String(err);
+    let friendlyMessage = rawMsg;
 
-  if (provider === "chatgpt") {
-    const reply = await generateWithChatGPT(resolvedModel, system, testPrompt);
+    if (rawMsg.includes("PERMISSION_DENIED") || rawMsg.includes("403")) {
+      friendlyMessage = "Google Generative Language API permission denied (403). Please verify that 'Generative Language API' is enabled in your Google Cloud Console or select an active key under AI Studio Settings > Secrets.";
+    } else if (rawMsg.includes("API_KEY_INVALID") || rawMsg.includes("400")) {
+      friendlyMessage = "API key invalid or expired. Check credentials in AI Studio Settings > Secrets.";
+    } else if (rawMsg.includes("RESOURCE_EXHAUSTED") || rawMsg.includes("429")) {
+      friendlyMessage = "Rate limit or quota reached (429). Retry in a moment or upgrade quota tier.";
+    }
+
     return {
       provider,
       model: resolvedModel,
-      ok: true,
+      ok: false,
       latencyMs: Date.now() - start,
-      message: reply.slice(0, 120),
+      message: friendlyMessage,
     };
   }
-
-  const reply = await generateWithGemini(resolvedModel, system, testPrompt);
-  return {
-    provider,
-    model: resolvedModel,
-    ok: true,
-    latencyMs: Date.now() - start,
-    message: reply.slice(0, 120),
-  };
 }

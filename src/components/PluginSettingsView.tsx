@@ -111,6 +111,11 @@ export default function PluginSettingsView({
   const [newTokenLabel, setNewTokenLabel] = useState('');
   const [createdRawToken, setCreatedRawToken] = useState<string | null>(null);
   const [isCreatingToken, setIsCreatingToken] = useState(false);
+  const [isTestingMcp, setIsTestingMcp] = useState(false);
+  const [mcpTestResult, setMcpTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const isPrivateAiStudioDev =
+    typeof window !== 'undefined' && window.location.hostname.startsWith('ais-dev-');
 
   useEffect(() => {
     fetch('/api/v1/usage')
@@ -131,6 +136,63 @@ export default function PluginSettingsView({
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleTestMcpEndpoint = async () => {
+    setIsTestingMcp(true);
+    setMcpTestResult(null);
+    try {
+      const initRes = await fetch('/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${defaultClinicToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'auramd-ui-probe', version: '1.0.0' },
+          },
+        }),
+      });
+      const initData = await initRes.json();
+      if (!initRes.ok || initData?.error) {
+        throw new Error(initData?.error?.message || `HTTP ${initRes.status}`);
+      }
+
+      const toolsRes = await fetch('/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${defaultClinicToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/list',
+          params: {},
+        }),
+      });
+      const toolsData = await toolsRes.json();
+      const toolNames = (toolsData?.result?.tools || []).map((t: any) => t.name);
+      setMcpTestResult({
+        ok: true,
+        message: `MCP Ready (${toolNames.length} tools: ${toolNames.join(', ')})`,
+      });
+    } catch (err: any) {
+      setMcpTestResult({
+        ok: false,
+        message: err?.message || 'Failed to verify /mcp endpoint',
+      });
+    } finally {
+      setIsTestingMcp(false);
+    }
   };
 
   const handleTestPharmaMatch = async () => {
@@ -549,21 +611,27 @@ export default function PluginSettingsView({
                     className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
                       testResult.ok
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                        : 'bg-red-500/10 border-red-500/30 text-red-300'
+                        : testResult.message.includes('not configured') || testResult.message.includes('missing in server')
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                     }`}
                   >
                     {testResult.ok ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                    ) : testResult.message.includes('not configured') || testResult.message.includes('missing in server') ? (
+                      <Key className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
                     ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                     )}
                     <div className="min-w-0">
                       <p className="font-semibold">
                         {testResult.ok
                           ? `Verified (${testResult.latencyMs}ms)`
-                          : 'Verification Notice'}
+                          : testResult.message.includes('not configured') || testResult.message.includes('missing in server')
+                          ? 'Key Required'
+                          : 'Configuration Notice'}
                       </p>
-                      <p className="text-[11px] opacity-90 break-words mt-0.5">
+                      <p className="text-[11px] opacity-90 break-words mt-0.5 leading-relaxed">
                         {testResult.message}
                       </p>
                     </div>
@@ -746,11 +814,11 @@ export default function PluginSettingsView({
                   <h3 className="text-xl font-bold text-white">Remote MCP Server & External AI Connectors</h3>
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-md">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    MCP Active (/mcp/sse)
+                    MCP Active (/mcp &amp; /mcp/sse)
                   </span>
                 </div>
                 <p className="text-sm text-[#a1aab5] mt-1">
-                  Connect Anthropic Claude (Desktop / Remote) and OpenAI ChatGPT Custom GPTs directly to AuraMD's clinical reasoning engine and Pakistan DRAP drug formulary.
+                  Connect Anthropic Claude (Custom Connectors &amp; Desktop) and OpenAI ChatGPT Custom GPTs directly to AuraMD's clinical reasoning engine and Pakistan DRAP drug formulary.
                 </p>
               </div>
             </div>
@@ -818,11 +886,47 @@ export default function PluginSettingsView({
           {/* TAB 1: CLAUDE MCP SETUP */}
           {activeMcpTab === 'claude' && (
             <div className="space-y-6">
-              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 text-xs text-[#a1aab5] space-y-1.5">
-                <p className="text-white font-semibold">How Claude connects to AuraMD:</p>
-                <p>
-                  AuraMD operates as a remote Model Context Protocol (MCP) server over Server-Sent Events (SSE). When connected, Claude gains 4 deterministic clinical tools:
-                </p>
+              {isPrivateAiStudioDev && (
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 text-xs text-amber-200 space-y-1.5">
+                  <p className="font-bold text-amber-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    Preview URL Notice (Why Claude may say &ldquo;Couldn&apos;t sign in&rdquo;)
+                  </p>
+                  <p className="leading-relaxed">
+                    You are currently viewing the private AI Studio dev preview (<code className="text-white">{window.location.hostname}</code>), which sits behind Google developer login. Claude&apos;s cloud servers cannot pass that preview cookie check. Use your <strong>publicly deployed URL</strong> (for example your <strong>Vercel</strong> deployment URL + <code className="text-white">/mcp</code>, or a deployed Cloud Run / Shared URL) when adding the connector in Claude.ai.
+                  </p>
+                </div>
+              )}
+
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 text-xs text-[#a1aab5] space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-white font-semibold">How Claude connects to AuraMD:</p>
+                    <p>
+                      AuraMD supports both modern <strong>Streamable HTTP (<code className="text-white">/mcp</code>)</strong> with OAuth 2.1 discovery and legacy <strong>SSE (<code className="text-white">/mcp/sse</code>)</strong>, exposing 4 clinical tools:
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleTestMcpEndpoint}
+                    disabled={isTestingMcp}
+                    className="px-3.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+                  >
+                    {isTestingMcp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    Verify /mcp Endpoint
+                  </button>
+                </div>
+                {mcpTestResult && (
+                  <div
+                    className={`p-2.5 rounded-lg border text-xs flex items-center gap-2 ${
+                      mcpTestResult.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                    }`}
+                  >
+                    {mcpTestResult.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+                    <span>{mcpTestResult.message}</span>
+                  </div>
+                )}
                 <ul className="list-disc list-inside space-y-1 pt-1 text-cyan-300">
                   <li><code className="text-white">assess_clinical_case</code>: Full differential diagnosis, critical triggers, and guideline management protocols.</li>
                   <li><code className="text-white">match_generic_to_brands</code>: Instant Pakistan DRAP & international brand equivalent resolution.</li>
@@ -832,32 +936,48 @@ export default function PluginSettingsView({
               </div>
 
               {/* Endpoints & Headers Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-[#121417] border border-amber-500/30 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-amber-300">Claude Custom Connector URL (Recommended)</span>
+                    <button
+                      onClick={() => handleCopy(`${window.location.origin}/mcp`, 'mcp_http')}
+                      className="flex items-center gap-1.5 text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                    >
+                      {copiedKey === 'mcp_http' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'mcp_http' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <code className="block bg-[#1e2226] text-amber-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
+                    {window.location.origin}/mcp
+                  </code>
+                </div>
+
                 <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#a1aab5]">Remote MCP SSE URL (Claude Transport)</span>
+                    <span className="text-xs font-semibold text-[#a1aab5]">Legacy SSE Transport URL</span>
                     <button
                       onClick={() => handleCopy(`${window.location.origin}/mcp/sse`, 'sse')}
                       className="flex items-center gap-1.5 text-xs text-amber-400 hover:text-amber-300 transition-colors"
                     >
                       {copiedKey === 'sse' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedKey === 'sse' ? 'Copied' : 'Copy URL'}
+                      {copiedKey === 'sse' ? 'Copied' : 'Copy'}
                     </button>
                   </div>
-                  <code className="block bg-[#1e2226] text-amber-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
+                  <code className="block bg-[#1e2226] text-amber-200/80 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
                     {window.location.origin}/mcp/sse
                   </code>
                 </div>
 
                 <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#a1aab5]">Default Authorization Header</span>
+                    <span className="text-xs font-semibold text-[#a1aab5]">Authorization Header</span>
                     <button
                       onClick={() => handleCopy(`Bearer ${defaultClinicToken}`, 'token')}
                       className="flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 transition-colors"
                     >
                       {copiedKey === 'token' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedKey === 'token' ? 'Copied' : 'Copy Header'}
+                      {copiedKey === 'token' ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                   <code className="block bg-[#1e2226] text-cyan-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
@@ -881,7 +1001,7 @@ export default function PluginSettingsView({
                         {
                           mcpServers: {
                             auramd: {
-                              url: `${window.location.origin}/mcp/sse`,
+                              url: `${window.location.origin}/mcp`,
                               headers: {
                                 Authorization: `Bearer ${defaultClinicToken}`,
                               },
@@ -904,7 +1024,7 @@ export default function PluginSettingsView({
   {
     mcpServers: {
       auramd: {
-        url: `${window.location.origin}/mcp/sse`,
+        url: `${window.location.origin}/mcp`,
         headers: {
           Authorization: `Bearer ${defaultClinicToken}`,
         },
@@ -915,9 +1035,15 @@ export default function PluginSettingsView({
   2
 )}
                 </pre>
-                <div className="text-xs text-[#a1aab5] leading-relaxed">
-                  <span className="text-white font-medium">Setup instruction: </span>
-                  In Claude Desktop, open <strong>Settings &gt; Developer &gt; Edit Config</strong>, paste the snippet above into <code className="text-white">claude_desktop_config.json</code>, and restart Claude. The hammer icon will appear in Claude with AuraMD's clinical tools.
+                <div className="text-xs text-[#a1aab5] leading-relaxed space-y-1">
+                  <p>
+                    <span className="text-white font-medium">Claude.ai Web / Desktop Custom Connector: </span>
+                    Open <strong>Settings &gt; Connectors &gt; Add custom connector</strong> and paste your public deployment URL ending in <code className="text-white">/mcp</code>. If Claude prompts to authorize, click <strong>Authorize &amp; Connect to AuraMD</strong>.
+                  </p>
+                  <p>
+                    <span className="text-white font-medium">Claude Desktop JSON Config: </span>
+                    Open <strong>Settings &gt; Developer &gt; Edit Config</strong>, paste the snippet into <code className="text-white">claude_desktop_config.json</code>, and restart Claude.
+                  </p>
                 </div>
               </div>
             </div>

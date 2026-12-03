@@ -185,21 +185,31 @@ export const testAIPlugin = async (
   provider: AIProviderId,
   model?: string
 ): Promise<PluginTestResult> => {
-  const response = await fetch("/api/ai/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, model }),
-  });
+  try {
+    const response = await fetch("/api/ai/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, model }),
+    });
 
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        provider,
+        model: model || "",
+        ok: false,
+        latencyMs: 0,
+        message: data?.message || data?.error || `Verification failed (${response.status})`,
+      };
+    }
+    return data as PluginTestResult;
+  } catch (err: any) {
     return {
       provider,
       model: model || "",
       ok: false,
       latencyMs: 0,
-      message: data?.error || `Verification failed (${response.status})`,
+      message: err?.message || "Failed to contact verification endpoint.",
     };
   }
-  return data as PluginTestResult;
 };

@@ -32,8 +32,13 @@ export interface LedgerData {
   usage: Record<string, UsagePeriodRecord>; // keyed by userId:periodKey
 }
 
-const LEDGER_FILE = path.join(process.cwd(), 'auramd_ledger.json');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const LEDGER_FILE = IS_SERVERLESS
+  ? path.join('/tmp', 'auramd_ledger.json')
+  : path.join(process.cwd(), 'auramd_ledger.json');
 const SERVER_PEPPER = process.env.AURAMD_TOKEN_PEPPER || 'auramd_clinical_security_pepper_2026';
+
+let memoryLedgerFallback: LedgerData | null = null;
 
 export const FREE_WEEKLY_LIMIT = 60;
 export const PRO_MONTHLY_LIMIT = 125;
@@ -66,19 +71,9 @@ function hashToken(rawToken: string): string {
     .digest('hex');
 }
 
-function readLedger(): LedgerData {
-  try {
-    if (fs.existsSync(LEDGER_FILE)) {
-      const content = fs.readFileSync(LEDGER_FILE, 'utf-8');
-      return JSON.parse(content);
-    }
-  } catch (err) {
-    console.error('Error reading ledger, creating fresh store:', err);
-  }
-
-  // Initial ledger with built-in default clinic token
+function createInitialLedger(): LedgerData {
   const defaultHash = hashToken(DEFAULT_CLINIC_TOKEN);
-  const initial: LedgerData = {
+  return {
     tokens: {
       [defaultHash]: {
         id: 'tok_default_clinic',
@@ -93,15 +88,32 @@ function readLedger(): LedgerData {
     },
     usage: {},
   };
+}
+
+function readLedger(): LedgerData {
+  try {
+    if (fs.existsSync(LEDGER_FILE)) {
+      const content = fs.readFileSync(LEDGER_FILE, 'utf-8');
+      const parsed = JSON.parse(content);
+      memoryLedgerFallback = parsed;
+      return parsed;
+    }
+  } catch (err) {
+    console.error('Error reading ledger, using fallback store:', err);
+    if (memoryLedgerFallback) return memoryLedgerFallback;
+  }
+
+  const initial = memoryLedgerFallback || createInitialLedger();
   writeLedger(initial);
   return initial;
 }
 
 function writeLedger(data: LedgerData): void {
+  memoryLedgerFallback = data;
   try {
     fs.writeFileSync(LEDGER_FILE, JSON.stringify(data, null, 2), 'utf-8');
   } catch (err) {
-    console.error('Failed to write ledger file:', err);
+    console.error('Failed to write ledger file (using in-memory store):', err);
   }
 }
 

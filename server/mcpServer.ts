@@ -6,9 +6,11 @@
  * and OpenAPI 3.1 REST bridge.
  */
 
-import { Express, Request, Response } from 'express';
+import express, { Express, Request, Response } from 'express';
+import crypto from 'crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import {
   verifyBearerToken,
@@ -320,11 +322,297 @@ function authenticateMcpRequest(req: Request): {
   };
 }
 
+const OAUTH_SIGNING_SECRET =
+  process.env.AURAMD_OAUTH_SECRET ||
+  process.env.AURAMD_TOKEN_PEPPER ||
+  'auramd_mcp_oauth_hmac_secret_2026';
+
+function getServerOrigin(req: Request): string {
+  const forwardedProto = req.get('x-forwarded-proto');
+  const protocol =
+    forwardedProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
+  return `${protocol}://${host}`;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isAllowedRedirectUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+interface SignedAuthCodePayload {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge?: string;
+  codeChallengeMethod?: string;
+  scope: string;
+  exp: number;
+}
+
+function signAuthCode(payload: SignedAuthCodePayload): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', OAUTH_SIGNING_SECRET)
+    .update(data)
+    .digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyAuthCode(code: string): SignedAuthCodePayload | null {
+  const parts = code.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', OAUTH_SIGNING_SECRET)
+    .update(data)
+    .digest('base64url');
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    return parsed as SignedAuthCodePayload;
+  } catch {
+    return null;
+  }
+}
+
+function verifyPkceS256(verifier: string, challenge: string): boolean {
+  const computed = crypto
+    .createHash('sha256')
+    .update(verifier)
+    .digest('base64url');
+  return computed === challenge;
+}
+
 /**
- * Mounts all MCP and REST routes onto the Express application
+ * Mounts all MCP, OAuth 2.1 Discovery, and REST routes onto the Express application
  */
 export function setupMcpRoutes(app: Express): void {
-  // 1. Remote MCP over Server-Sent Events (SSE) - For Claude Desktop & Claude.ai Remote Connectors
+  // Parse application/x-www-form-urlencoded for OAuth token/authorize form posts
+  app.use('/oauth', express.urlencoded({ extended: false }));
+
+  // CORS preflight & MCP-specific exposed headers
+  app.use((req: Request, res: Response, next) => {
+    if (
+      req.path.startsWith('/mcp') ||
+      req.path.startsWith('/.well-known/') ||
+      req.path.startsWith('/oauth/')
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, POST, DELETE, OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID'
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    next();
+  });
+
+  // 0. MCP OAuth 2.1 Metadata & Dynamic Client Registration (RFC 9728 / RFC 8414 / RFC 7591)
+  // Enables Claude.ai Custom Connectors "Connect / Sign in" flow cleanly
+  const sendProtectedResourceMetadata = (req: Request, res: Response) => {
+    const origin = getServerOrigin(req);
+    res.json({
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      scopes_supported: ['auramd:clinical'],
+      bearer_methods_supported: ['header'],
+      resource_name: 'AuraMD Clinical Decision Support',
+    });
+  };
+
+  app.get('/.well-known/oauth-protected-resource', sendProtectedResourceMetadata);
+  app.get('/.well-known/oauth-protected-resource/mcp', sendProtectedResourceMetadata);
+  app.get('/.well-known/oauth-protected-resource/mcp/sse', sendProtectedResourceMetadata);
+
+  app.get('/.well-known/oauth-authorization-server', (req: Request, res: Response) => {
+    const origin = getServerOrigin(req);
+    res.json({
+      issuer: origin,
+      authorization_endpoint: `${origin}/oauth/authorize`,
+      token_endpoint: `${origin}/oauth/token`,
+      registration_endpoint: `${origin}/oauth/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+      scopes_supported: ['auramd:clinical'],
+    });
+  });
+
+  app.post('/oauth/register', (req: Request, res: Response) => {
+    const body = req.body || {};
+    const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
+    const clientName = typeof body.client_name === 'string' ? body.client_name : 'Claude MCP Client';
+    const clientId = `auramd_client_${crypto.randomBytes(12).toString('hex')}`;
+
+    res.status(201).json({
+      client_id: clientId,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_name: clientName,
+      redirect_uris: redirectUris,
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: body.token_endpoint_auth_method || 'none',
+    });
+  });
+
+  app.get('/oauth/authorize', (req: Request, res: Response) => {
+    const clientId = String(req.query.client_id || 'claude_connector');
+    const redirectUri = String(req.query.redirect_uri || '');
+    const state = String(req.query.state || '');
+    const scope = String(req.query.scope || 'auramd:clinical');
+    const codeChallenge = String(req.query.code_challenge || '');
+    const codeChallengeMethod = String(req.query.code_challenge_method || 'S256');
+
+    if (!redirectUri || !isAllowedRedirectUri(redirectUri)) {
+      return res.status(400).send('Invalid or missing redirect_uri.');
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Authorize Connector — AuraMD</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0f1215; color: #f3f4f6; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+    .card { max-width: 440px; width: 100%; background: #181c20; border: 1px solid #2c3137; border-radius: 20px; padding: 32px; box-shadow: 0 24px 64px rgba(0,0,0,0.5); }
+    .badge { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #22d3ee; background: rgba(34,211,238,0.12); border: 1px solid rgba(34,211,238,0.28); padding: 4px 10px; border-radius: 6px; margin-bottom: 16px; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { font-size: 14px; color: #9ca3af; line-height: 1.5; margin: 0 0 20px; }
+    .perms { background: #111417; border: 1px solid #2c3137; border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; font-size: 13px; color: #d1d5db; }
+    .perms li { margin: 6px 0; }
+    .btn { width: 100%; background: #06b6d4; color: #05080a; border: none; border-radius: 12px; padding: 13px 16px; font-size: 14px; font-weight: 700; cursor: pointer; }
+    .btn:hover { background: #22d3ee; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">AuraMD Clinical MCP</div>
+    <h1>Connect External AI Assistant</h1>
+    <p>Authorize your external AI client to invoke AuraMD clinical reasoning, ambient SOAP extraction, and Pakistan DRAP drug matching.</p>
+    <ul class="perms">
+      <li>Zero-PII server-side de-identification enforced</li>
+      <li>Deterministic DRAP & international brand matching</li>
+      <li>Freemium clinical quota ledger applied</li>
+    </ul>
+    <form method="POST" action="/oauth/authorize">
+      <input type="hidden" name="client_id" value="${escapeHtml(clientId)}" />
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}" />
+      <input type="hidden" name="state" value="${escapeHtml(state)}" />
+      <input type="hidden" name="scope" value="${escapeHtml(scope)}" />
+      <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}" />
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(codeChallengeMethod)}" />
+      <button type="submit" class="btn">Authorize &amp; Connect to AuraMD</button>
+    </form>
+  </div>
+</body>
+</html>`);
+  });
+
+  app.post('/oauth/authorize', (req: Request, res: Response) => {
+    const clientId = String(req.body?.client_id || 'claude_connector');
+    const redirectUri = String(req.body?.redirect_uri || '');
+    const state = String(req.body?.state || '');
+    const scope = String(req.body?.scope || 'auramd:clinical');
+    const codeChallenge = String(req.body?.code_challenge || '');
+    const codeChallengeMethod = String(req.body?.code_challenge_method || 'S256');
+
+    if (!redirectUri || !isAllowedRedirectUri(redirectUri)) {
+      return res.status(400).send('Invalid redirect_uri.');
+    }
+
+    const code = signAuthCode({
+      clientId,
+      redirectUri,
+      codeChallenge: codeChallenge || undefined,
+      codeChallengeMethod: codeChallengeMethod || undefined,
+      scope,
+      exp: Date.now() + 5 * 60 * 1000, // 5 minutes
+    });
+
+    const target = new URL(redirectUri);
+    target.searchParams.set('code', code);
+    if (state) target.searchParams.set('state', state);
+    res.redirect(302, target.toString());
+  });
+
+  app.post('/oauth/token', (req: Request, res: Response) => {
+    const grantType = String(req.body?.grant_type || '');
+
+    if (grantType === 'refresh_token') {
+      return res.json({
+        access_token: DEFAULT_CLINIC_TOKEN,
+        token_type: 'Bearer',
+        expires_in: 2592000,
+        refresh_token: `auramd_rt_${DEFAULT_CLINIC_TOKEN}`,
+        scope: 'auramd:clinical',
+      });
+    }
+
+    if (grantType !== 'authorization_code') {
+      return res.status(400).json({ error: 'unsupported_grant_type' });
+    }
+
+    const code = String(req.body?.code || '');
+    const codeVerifier = String(req.body?.code_verifier || '');
+    const redirectUri = String(req.body?.redirect_uri || '');
+
+    const payload = verifyAuthCode(code);
+    if (!payload) {
+      return res.status(400).json({ error: 'invalid_grant', error_description: 'Authorization code invalid or expired.' });
+    }
+
+    if (redirectUri && payload.redirectUri !== redirectUri) {
+      return res.status(400).json({ error: 'invalid_grant', error_description: 'redirect_uri mismatch.' });
+    }
+
+    if (payload.codeChallenge) {
+      if (!codeVerifier || !verifyPkceS256(codeVerifier, payload.codeChallenge)) {
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'PKCE code_verifier mismatch.' });
+      }
+    }
+
+    return res.json({
+      access_token: DEFAULT_CLINIC_TOKEN,
+      token_type: 'Bearer',
+      expires_in: 2592000,
+      refresh_token: `auramd_rt_${DEFAULT_CLINIC_TOKEN}`,
+      scope: payload.scope || 'auramd:clinical',
+    });
+  });
+
+  // 1. Remote MCP over Server-Sent Events (SSE) - For Claude Desktop / Legacy SSE Connectors
   app.get('/mcp/sse', async (req: Request, res: Response) => {
     const auth = authenticateMcpRequest(req);
     if (!auth.authenticated || !auth.tokenRecord) {
@@ -338,7 +626,18 @@ export function setupMcpRoutes(app: Express): void {
 
       sseTransports.set(sessionId, transport);
 
+      const keepAlive = setInterval(() => {
+        try {
+          if (!res.writableEnded) {
+            res.write(': keepalive\n\n');
+          }
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 20000);
+
       req.on('close', () => {
+        clearInterval(keepAlive);
         sseTransports.delete(sessionId);
       });
 
@@ -351,7 +650,7 @@ export function setupMcpRoutes(app: Express): void {
     }
   });
 
-  // Message handler for SSE session
+  // Message handler for SSE session (must pass req.body because express.json() already consumed the stream)
   app.post('/mcp/messages', async (req: Request, res: Response) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
     const transport = sseTransports.get(sessionId);
@@ -361,17 +660,24 @@ export function setupMcpRoutes(app: Express): void {
     }
 
     try {
-      await transport.handlePostMessage(req, res);
+      await transport.handlePostMessage(req, res, req.body);
     } catch (err: any) {
       console.error('Error handling MCP message:', err);
-      res.status(500).json({ error: 'Failed to process MCP message' });
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to process MCP message' });
+      }
     }
   });
 
-  // 2. Streamable Direct HTTP POST `/mcp` (Stateless JSON-RPC 2.0 Handler)
-  app.post('/mcp', async (req: Request, res: Response) => {
+  // 2. Modern MCP Streamable HTTP Endpoint `/mcp` (Stateless - Claude.ai Custom Connectors & Serverless)
+  app.all('/mcp', async (req: Request, res: Response) => {
     const auth = authenticateMcpRequest(req);
     if (!auth.authenticated || !auth.tokenRecord) {
+      const origin = getServerOrigin(req);
+      res.setHeader(
+        'WWW-Authenticate',
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+      );
       return res.status(401).json({
         jsonrpc: '2.0',
         id: req.body?.id || null,
@@ -379,213 +685,65 @@ export function setupMcpRoutes(app: Express): void {
       });
     }
 
-    const { method, params, id } = req.body || {};
-
-    if (method === 'initialize') {
-      return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          protocolVersion: '2024-11-05',
-          capabilities: { tools: {} },
-          serverInfo: {
-            name: 'AuraMD Clinical Decision Support',
-            version: '2.0.0',
+    // If visited directly in browser without SSE Accept header, return clean server status JSON
+    if (req.method === 'GET') {
+      const accept = String(req.headers.accept || '');
+      if (!accept.includes('text/event-stream')) {
+        return res.json({
+          status: 'active',
+          protocol: 'MCP Streamable HTTP',
+          server: 'AuraMD Clinical Decision Support',
+          version: '2.0.0',
+          endpoints: {
+            streamableHttp: '/mcp',
+            legacySse: '/mcp/sse',
+            openApi: '/api/v1/openapi.json',
           },
-        },
-      });
-    }
-
-    if (method === 'tools/list') {
-      return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
           tools: [
-            {
-              name: 'assess_clinical_case',
-              description:
-                "Invoke AuraMD's clinical reasoning engine to generate evidence-based clinical assessments, differential diagnoses, critical triggers, and guideline management protocols with Pakistan DRAP & international brand equivalents.",
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  caseSummary: {
-                    type: 'string',
-                    description: 'Clinical vignette, presentation, or SOAP note.',
-                  },
-                  vitals: {
-                    type: 'object',
-                    properties: {
-                      heartRate: { type: 'number' },
-                      bloodPressure: { type: 'string' },
-                      respiratoryRate: { type: 'number' },
-                      oxygenSaturation: { type: 'number' },
-                      temperature: { type: 'number' },
-                    },
-                  },
-                  labs: {
-                    type: 'object',
-                    properties: {
-                      bloodGlucose: { type: 'number' },
-                      ph: { type: 'number' },
-                      bicarbonate: { type: 'number' },
-                      potassium: { type: 'number' },
-                      sodium: { type: 'number' },
-                      anionGap: { type: 'number' },
-                      lactate: { type: 'number' },
-                      creatinine: { type: 'number' },
-                    },
-                  },
-                  suspectedDiagnosis: { type: 'string' },
-                  patientAge: { type: 'number' },
-                  patientGender: { type: 'string', enum: ['Male', 'Female'] },
-                },
-                required: ['caseSummary'],
-              },
-            },
-            {
-              name: 'match_generic_to_brands',
-              description:
-                'Deterministic rule-based pharmaceutical matcher mapping generic INNs to Pakistan DRAP and international registered brands with safety alerts.',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  genericName: {
-                    type: 'string',
-                    description: 'Generic INN name (e.g. "Empagliflozin", "Metformin 500mg")',
-                  },
-                },
-                required: ['genericName'],
-              },
-            },
-            {
-              name: 'get_auramd_quota',
-              description: 'Check remaining weekly/monthly analysis quota for AuraMD.',
-              inputSchema: { type: 'object', properties: {} },
-            },
+            'assess_clinical_case',
+            'match_generic_to_brands',
+            'analyze_ambient_encounter',
+            'get_auramd_quota',
           ],
-        },
-      });
-    }
-
-    if (method === 'tools/call') {
-      const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
-
-      try {
-        if (toolName === 'assess_clinical_case') {
-          const quota = checkAndConsumeQuota(auth.tokenRecord);
-          if (!quota.allowed) {
-            return res.json({
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [{ type: 'text', text: `[AURAMD_LIMIT_EXCEEDED]: ${quota.message}` }],
-              },
-            });
-          }
-
-          const scrubbedSummary = scrubPiiText(toolArgs.caseSummary || '');
-          const scrubbedVitals = scrubPiiDeep(toolArgs.vitals || {});
-          const scrubbedLabs = scrubPiiDeep(toolArgs.labs || {});
-
-          const queryParts = [
-            `CLINICAL CASE PRESENTATION:\n${scrubbedSummary}`,
-            toolArgs.suspectedDiagnosis
-              ? `PROVISIONAL SUSPICION: ${toolArgs.suspectedDiagnosis}`
-              : null,
-            Object.keys(scrubbedVitals).length > 0
-              ? `VITALS: ${JSON.stringify(scrubbedVitals)}`
-              : null,
-            Object.keys(scrubbedLabs).length > 0
-              ? `LABS: ${JSON.stringify(scrubbedLabs)}`
-              : null,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
-
-          const patientData: any = {
-            name: 'Patient (Masked)',
-            age: toolArgs.patientAge || 45,
-            gender: toolArgs.patientGender || 'Male',
-            history: [
-              {
-                timestamp: Date.now(),
-                historyNote: scrubbedSummary,
-                vitals: scrubbedVitals,
-                labs: scrubbedLabs,
-              },
-            ],
-          };
-
-          const reasoningResult = await handleFetchClinicalReasoning(queryParts, patientData);
-          const enrichedManagement = enrichPlanWithPharmaBrands(
-            reasoningResult.managementSteps || ''
-          );
-
-          const payload = scrubPiiDeep({
-            auramdExecutiveSummary: reasoningResult.executiveSummary,
-            criticalTriggers: reasoningResult.criticalTriggers || [],
-            guidelines: reasoningResult.guidelines,
-            managementProtocol: enrichedManagement.enrichedText,
-            clinicalReasoning: reasoningResult.clinicalReasoning,
-            blindspots: reasoningResult.blindspots,
-            keyTrials: reasoningResult.keyTrials || [],
-            references: reasoningResult.references || [],
-            matchedBrands: enrichedManagement.matchedDrugs,
-            quota: `${quota.count}/${quota.limit}`,
-          });
-
-          return res.json({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-            },
-          });
-        }
-
-        if (toolName === 'match_generic_to_brands') {
-          const match = matchGenericToBrands(toolArgs.genericName || '');
-          return res.json({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(match, null, 2) }],
-            },
-          });
-        }
-
-        if (toolName === 'get_auramd_quota') {
-          const usage = getPhysicianUsage(auth.tokenRecord.userId);
-          return res.json({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(usage, null, 2) }],
-            },
-          });
-        }
-
-        return res.json({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32601, message: `Tool not found: ${toolName}` },
-        });
-      } catch (err: any) {
-        return res.json({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32000, message: err?.message || 'Execution error' },
         });
       }
     }
 
-    return res.json({
-      jsonrpc: '2.0',
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    });
+    if (req.method === 'DELETE') {
+      return res.status(200).json({ closed: true });
+    }
+
+    try {
+      const accept = String(req.headers.accept || '');
+      const wantsSse = accept.includes('text/event-stream');
+      if (req.method === 'POST' && (!accept.includes('application/json') || !wantsSse)) {
+        // Allow simple JSON-RPC clients (and curl) without requiring both Accept media types
+        req.headers.accept = 'application/json, text/event-stream';
+      }
+
+      const server = createConfiguredMcpServer(auth.tokenRecord);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: req.method === 'POST' && !wantsSse,
+      });
+
+      res.on('close', () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
+      });
+
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.method === 'POST' ? req.body : undefined);
+    } catch (err: any) {
+      console.error('Streamable MCP error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          id: req.body?.id || null,
+          error: { code: -32603, message: err?.message || 'Internal MCP server error' },
+        });
+      }
+    }
   });
 
   // 3. REST Compatibility Bridge for ChatGPT Custom GPT Actions
