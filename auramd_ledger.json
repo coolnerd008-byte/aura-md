@@ -1,0 +1,22 @@
+{
+  "tokens": {
+    "63335e505ed6ac4f53fded7337bc213cda6c07209f3e2f102032d79b753c841d": {
+      "id": "tok_default_clinic",
+      "userId": "physician_clinic_primary",
+      "label": "AuraMD Default Clinic Token (Claude & ChatGPT)",
+      "tokenPrefix": "auramd_sk_live_clinic...",
+      "tokenHash": "63335e505ed6ac4f53fded7337bc213cda6c07209f3e2f102032d79b753c841d",
+      "tier": "free",
+      "createdAt": 1796294484269,
+      "isRevoked": false,
+      "lastUsedAt": 1796294896612
+    }
+  },
+  "usage": {
+    "physician_clinic_primary:2026-11-29": {
+      "periodKey": "2026-11-29",
+      "count": 1,
+      "lastUpdated": 1796294484299
+    }
+  }
+}

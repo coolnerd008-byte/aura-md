@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Sliders,
   Sparkles,
@@ -13,6 +13,17 @@ import {
   Stethoscope,
   Play,
   ArrowRightLeft,
+  Copy,
+  Check,
+  Terminal,
+  Key,
+  Pill,
+  RefreshCw,
+  Radio,
+  ExternalLink,
+  Code,
+  Globe,
+  Lock,
 } from 'lucide-react';
 import {
   AIPluginSettings,
@@ -87,6 +98,86 @@ export default function PluginSettingsView({
   const [testingProvider, setTestingProvider] = useState<AIProviderId | null>(null);
   const [testResults, setTestResults] = useState<Partial<Record<AIProviderId, PluginTestResult>>>({});
   const [savedNotice, setSavedNotice] = useState(false);
+
+  // MCP & External Connectors State
+  const [activeMcpTab, setActiveMcpTab] = useState<'claude' | 'chatgpt' | 'tester' | 'tokens'>('claude');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [quotaInfo, setQuotaInfo] = useState<{ tier: string; count: number; limit: number; nextReset: string } | null>(null);
+  const [testDrugInput, setTestDrugInput] = useState('Empagliflozin 10mg');
+  const [testDrugResult, setTestDrugResult] = useState<any>(null);
+  const [isTestingDrug, setIsTestingDrug] = useState(false);
+  const [tokenList, setTokenList] = useState<Array<{ id: string; label: string; tokenPreview: string; createdAt: string }>>([]);
+  const [defaultClinicToken, setDefaultClinicToken] = useState('auramd_sk_live_clinic_nexus');
+  const [newTokenLabel, setNewTokenLabel] = useState('');
+  const [createdRawToken, setCreatedRawToken] = useState<string | null>(null);
+  const [isCreatingToken, setIsCreatingToken] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/v1/usage')
+      .then((r) => r.json())
+      .then((d) => setQuotaInfo(d))
+      .catch(() => {});
+
+    fetch('/api/tokens')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.tokens) setTokenList(d.tokens);
+        if (d.defaultClinicToken) setDefaultClinicToken(d.defaultClinicToken);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleCopy = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleTestPharmaMatch = async () => {
+    if (!testDrugInput.trim()) return;
+    setIsTestingDrug(true);
+    try {
+      const res = await fetch('/api/v1/pharma/match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ genericName: testDrugInput.trim() }),
+      });
+      const data = await res.json();
+      setTestDrugResult(data);
+    } catch (err: any) {
+      setTestDrugResult({ error: err?.message || 'Pharma test failed' });
+    } finally {
+      setIsTestingDrug(false);
+    }
+  };
+
+  const handleCreateToken = async () => {
+    if (!newTokenLabel.trim()) return;
+    setIsCreatingToken(true);
+    try {
+      const res = await fetch('/api/tokens', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: newTokenLabel.trim() }),
+      });
+      const data = await res.json();
+      if (data.token) {
+        setCreatedRawToken(data.token);
+        setNewTokenLabel('');
+        // Refresh token list
+        const refreshed = await fetch('/api/tokens').then((r) => r.json());
+        if (refreshed.tokens) setTokenList(refreshed.tokens);
+      }
+    } finally {
+      setIsCreatingToken(false);
+    }
+  };
+
+  const handleRevokeToken = async (id: string) => {
+    await fetch(`/api/tokens/${id}`, { method: 'DELETE' });
+    const refreshed = await fetch('/api/tokens').then((r) => r.json());
+    if (refreshed.tokens) setTokenList(refreshed.tokens);
+  };
 
   const commit = (next: AIPluginSettings) => {
     onUpdateSettings(next);
@@ -641,6 +732,365 @@ export default function PluginSettingsView({
               </button>
             </div>
           </div>
+        </section>
+
+        {/* SECTION 3: Remote MCP Server & External AI Connectors */}
+        <section className="bg-[#1e2226] rounded-2xl border border-[#2c3137] p-6 lg:p-8 space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#2c3137] pb-6">
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                <Radio className="w-6 h-6 text-amber-400" />
+              </div>
+              <div>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h3 className="text-xl font-bold text-white">Remote MCP Server & External AI Connectors</h3>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-md">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    MCP Active (/mcp/sse)
+                  </span>
+                </div>
+                <p className="text-sm text-[#a1aab5] mt-1">
+                  Connect Anthropic Claude (Desktop / Remote) and OpenAI ChatGPT Custom GPTs directly to AuraMD's clinical reasoning engine and Pakistan DRAP drug formulary.
+                </p>
+              </div>
+            </div>
+
+            {quotaInfo && (
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl px-4 py-2.5 shrink-0 flex items-center gap-3">
+                <Key className="w-4 h-4 text-cyan-400" />
+                <div className="text-xs">
+                  <span className="text-[#a1aab5]">Freemium Ledger: </span>
+                  <span className="text-white font-bold">{quotaInfo.count}/{quotaInfo.limit} used</span>
+                  <span className="text-cyan-400 ml-1.5 font-medium uppercase">({quotaInfo.tier})</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sub-Tabs */}
+          <div className="flex items-center gap-2 border-b border-[#2c3137] pb-3 overflow-x-auto">
+            <button
+              onClick={() => setActiveMcpTab('claude')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                activeMcpTab === 'claude'
+                  ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                  : 'text-[#a1aab5] hover:text-white hover:bg-[#2c3137]/40'
+              }`}
+            >
+              <Brain className="w-4 h-4" />
+              Claude MCP Setup
+            </button>
+            <button
+              onClick={() => setActiveMcpTab('chatgpt')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                activeMcpTab === 'chatgpt'
+                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                  : 'text-[#a1aab5] hover:text-white hover:bg-[#2c3137]/40'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4" />
+              ChatGPT Custom GPT Actions
+            </button>
+            <button
+              onClick={() => setActiveMcpTab('tester')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                activeMcpTab === 'tester'
+                  ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/30'
+                  : 'text-[#a1aab5] hover:text-white hover:bg-[#2c3137]/40'
+              }`}
+            >
+              <Pill className="w-4 h-4" />
+              Live DRAP Pharma Tester
+            </button>
+            <button
+              onClick={() => setActiveMcpTab('tokens')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                activeMcpTab === 'tokens'
+                  ? 'bg-purple-500/15 text-purple-400 border border-purple-500/30'
+                  : 'text-[#a1aab5] hover:text-white hover:bg-[#2c3137]/40'
+              }`}
+            >
+              <Lock className="w-4 h-4" />
+              API Tokens & Access
+            </button>
+          </div>
+
+          {/* TAB 1: CLAUDE MCP SETUP */}
+          {activeMcpTab === 'claude' && (
+            <div className="space-y-6">
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 text-xs text-[#a1aab5] space-y-1.5">
+                <p className="text-white font-semibold">How Claude connects to AuraMD:</p>
+                <p>
+                  AuraMD operates as a remote Model Context Protocol (MCP) server over Server-Sent Events (SSE). When connected, Claude gains 4 deterministic clinical tools:
+                </p>
+                <ul className="list-disc list-inside space-y-1 pt-1 text-cyan-300">
+                  <li><code className="text-white">assess_clinical_case</code>: Full differential diagnosis, critical triggers, and guideline management protocols.</li>
+                  <li><code className="text-white">match_generic_to_brands</code>: Instant Pakistan DRAP & international brand equivalent resolution.</li>
+                  <li><code className="text-white">analyze_ambient_encounter</code>: Ambient dictation and conversation parsing into structured SOAP.</li>
+                  <li><code className="text-white">get_auramd_quota</code>: Real-time freemium analysis ledger verification.</li>
+                </ul>
+              </div>
+
+              {/* Endpoints & Headers Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#a1aab5]">Remote MCP SSE URL (Claude Transport)</span>
+                    <button
+                      onClick={() => handleCopy(`${window.location.origin}/mcp/sse`, 'sse')}
+                      className="flex items-center gap-1.5 text-xs text-amber-400 hover:text-amber-300 transition-colors"
+                    >
+                      {copiedKey === 'sse' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'sse' ? 'Copied' : 'Copy URL'}
+                    </button>
+                  </div>
+                  <code className="block bg-[#1e2226] text-amber-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
+                    {window.location.origin}/mcp/sse
+                  </code>
+                </div>
+
+                <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#a1aab5]">Default Authorization Header</span>
+                    <button
+                      onClick={() => handleCopy(`Bearer ${defaultClinicToken}`, 'token')}
+                      className="flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 transition-colors"
+                    >
+                      {copiedKey === 'token' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'token' ? 'Copied' : 'Copy Header'}
+                    </button>
+                  </div>
+                  <code className="block bg-[#1e2226] text-cyan-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
+                    Bearer {defaultClinicToken}
+                  </code>
+                </div>
+              </div>
+
+              {/* Claude Desktop Config Snippet */}
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-bold text-white uppercase tracking-wider">
+                      Claude Desktop Config (claude_desktop_config.json)
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const cfg = JSON.stringify(
+                        {
+                          mcpServers: {
+                            auramd: {
+                              url: `${window.location.origin}/mcp/sse`,
+                              headers: {
+                                Authorization: `Bearer ${defaultClinicToken}`,
+                              },
+                            },
+                          },
+                        },
+                        null,
+                        2
+                      );
+                      handleCopy(cfg, 'claude_config');
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    {copiedKey === 'claude_config' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey === 'claude_config' ? 'Copied Configuration!' : 'Copy 1-Click JSON Config'}
+                  </button>
+                </div>
+                <pre className="bg-[#1e2226] border border-[#2c3137] text-amber-200/90 text-xs font-mono p-4 rounded-xl overflow-x-auto leading-relaxed">
+{JSON.stringify(
+  {
+    mcpServers: {
+      auramd: {
+        url: `${window.location.origin}/mcp/sse`,
+        headers: {
+          Authorization: `Bearer ${defaultClinicToken}`,
+        },
+      },
+    },
+  },
+  null,
+  2
+)}
+                </pre>
+                <div className="text-xs text-[#a1aab5] leading-relaxed">
+                  <span className="text-white font-medium">Setup instruction: </span>
+                  In Claude Desktop, open <strong>Settings &gt; Developer &gt; Edit Config</strong>, paste the snippet above into <code className="text-white">claude_desktop_config.json</code>, and restart Claude. The hammer icon will appear in Claude with AuraMD's clinical tools.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: CHATGPT CUSTOM GPT ACTIONS */}
+          {activeMcpTab === 'chatgpt' && (
+            <div className="space-y-6">
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 text-xs text-[#a1aab5] space-y-1.5">
+                <p className="text-white font-semibold">Connect OpenAI ChatGPT to AuraMD:</p>
+                <p>
+                  AuraMD provides a complete OpenAPI 3.1 REST bridge at <code className="text-white">/api/v1/openapi.json</code>. You can paste this schema into any Custom GPT to give ChatGPT direct access to AuraMD's clinical assessment and Pakistan DRAP drug matching APIs.
+                </p>
+              </div>
+
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#a1aab5]">ChatGPT Custom GPT Action Schema URL</span>
+                  <button
+                    onClick={() => handleCopy(`${window.location.origin}/api/v1/openapi.json`, 'openapi')}
+                    className="flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300 transition-colors"
+                  >
+                    {copiedKey === 'openapi' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey === 'openapi' ? 'Copied' : 'Copy Schema URL'}
+                  </button>
+                </div>
+                <code className="block bg-[#1e2226] text-emerald-300 font-mono text-xs p-2.5 rounded-lg border border-[#2c3137] break-all">
+                  {window.location.origin}/api/v1/openapi.json
+                </code>
+              </div>
+
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-3 text-xs text-[#a1aab5]">
+                <p className="text-white font-bold uppercase tracking-wider text-[11px]">3-Step Integration in OpenAI:</p>
+                <ol className="list-decimal list-inside space-y-2">
+                  <li>In ChatGPT, open <strong>Explore GPTs &gt; Create a GPT &gt; Configure</strong>.</li>
+                  <li>Scroll to <strong>Actions</strong> and click <strong>Create new action</strong>.</li>
+                  <li>Click <strong>Import from URL</strong>, paste <code className="text-emerald-300">{window.location.origin}/api/v1/openapi.json</code>, and select <strong>API Key (Bearer)</strong> with your clinic token.</li>
+                </ol>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: LIVE DRAP PHARMA TESTER */}
+          {activeMcpTab === 'tester' && (
+            <div className="space-y-6">
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 text-xs text-[#a1aab5]">
+                <p className="text-white font-semibold mb-1">Deterministic DRAP Pharmaceutical Matcher:</p>
+                <p>
+                  To eliminate LLM hallucination in emergency drug ordering, AuraMD deterministically resolves generics to registered Pakistan DRAP brands (e.g. Jardiance/Empa, Humulin R/Actrapid/Insuget, Rocephin, Tazocin, Meronem, Panadol) with salt stripping and safety flags.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center gap-3">
+                <input
+                  type="text"
+                  value={testDrugInput}
+                  onChange={(e) => setTestDrugInput(e.target.value)}
+                  placeholder="e.g. Empagliflozin 10mg, Metformin 500mg, Regular Insulin"
+                  className="flex-1 w-full bg-[#121417] border border-[#2c3137] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 font-mono"
+                />
+                <button
+                  onClick={handleTestPharmaMatch}
+                  disabled={isTestingDrug || !testDrugInput.trim()}
+                  className="w-full sm:w-auto px-5 py-2.5 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-black font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors shrink-0"
+                >
+                  {isTestingDrug ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-black" />}
+                  Test Matcher
+                </button>
+              </div>
+
+              {testDrugResult && (
+                <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#a1aab5]">
+                    <span>Matcher Result (JSON Response)</span>
+                    <span className="text-emerald-400 font-mono">200 OK</span>
+                  </div>
+                  <pre className="bg-[#1e2226] border border-[#2c3137] text-cyan-200 text-xs font-mono p-4 rounded-xl overflow-x-auto">
+                    {JSON.stringify(testDrugResult, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: API TOKENS & QUOTA */}
+          {activeMcpTab === 'tokens' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                  <span className="text-xs font-semibold text-[#a1aab5]">Default Provisioned Clinic Token</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="text-cyan-300 font-mono text-xs bg-[#1e2226] p-2 rounded-lg border border-[#2c3137] flex-1 break-all">
+                      {defaultClinicToken}
+                    </code>
+                    <button
+                      onClick={() => handleCopy(defaultClinicToken, 'def_tok')}
+                      className="p-2 bg-[#2c3137] hover:bg-[#3a4149] text-white rounded-lg text-xs"
+                      title="Copy Token"
+                    >
+                      {copiedKey === 'def_tok' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-[#121417] border border-[#2c3137] rounded-xl p-4 space-y-2">
+                  <span className="text-xs font-semibold text-[#a1aab5]">Generate New Named Token</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newTokenLabel}
+                      onChange={(e) => setNewTokenLabel(e.target.value)}
+                      placeholder="e.g. Claude Desktop (Home Laptop)"
+                      className="flex-1 bg-[#1e2226] border border-[#2c3137] rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                    <button
+                      onClick={handleCreateToken}
+                      disabled={isCreatingToken || !newTokenLabel.trim()}
+                      className="px-3.5 py-1.5 bg-purple-500 hover:bg-purple-400 disabled:opacity-50 text-white font-bold text-xs rounded-lg transition-colors shrink-0"
+                    >
+                      {isCreatingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Create'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {createdRawToken && (
+                <div className="bg-purple-950/40 border border-purple-500/50 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-purple-300">Newly Generated Token (Copy now - shown once):</span>
+                    <button
+                      onClick={() => handleCopy(createdRawToken, 'new_tok')}
+                      className="text-xs text-purple-300 hover:text-white flex items-center gap-1 font-semibold"
+                    >
+                      {copiedKey === 'new_tok' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      Copy Token
+                    </button>
+                  </div>
+                  <code className="block bg-[#121417] text-white font-mono text-xs p-3 rounded-lg border border-purple-500/30 break-all select-all">
+                    {createdRawToken}
+                  </code>
+                </div>
+              )}
+
+              {/* Active Tokens Table */}
+              <div className="bg-[#121417] border border-[#2c3137] rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#2c3137] text-xs font-bold text-white uppercase tracking-wider">
+                  Active External Connectors ({tokenList.length})
+                </div>
+                {tokenList.length === 0 ? (
+                  <div className="p-4 text-xs text-[#a1aab5]">No custom tokens generated yet. Default clinic token is active.</div>
+                ) : (
+                  <div className="divide-y divide-[#2c3137]">
+                    {tokenList.map((tok) => (
+                      <div key={tok.id} className="p-4 flex items-center justify-between gap-4">
+                        <div>
+                          <p className="text-sm font-semibold text-white">{tok.label}</p>
+                          <p className="text-xs text-[#a1aab5] font-mono mt-0.5">
+                            {tok.tokenPreview} • Created: {new Date(tok.createdAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => handleRevokeToken(tok.id)}
+                          className="text-xs text-rose-400 hover:text-rose-300 px-3 py-1 bg-rose-500/10 border border-rose-500/20 rounded-lg font-medium transition-colors"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>

@@ -20,6 +20,7 @@ import {
   handleGenerateSpeech,
   handleTestPlugin,
 } from "./server/aiProvider";
+import { setupMcpRoutes } from "./server/mcpServer";
 
 async function startServer() {
   const app = express();
@@ -30,7 +31,7 @@ async function startServer() {
 
   // Log API requests
   app.use((req, res, next) => {
-    if (req.url.startsWith("/api/")) {
+    if (req.url.startsWith("/api/") || req.url.startsWith("/mcp")) {
       console.log(`${req.method} ${req.url} - ${new Date().toISOString()}`);
     }
     next();
@@ -39,6 +40,9 @@ async function startServer() {
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
   });
+
+  // Mount AuraMD Remote Model Context Protocol (MCP) and REST endpoints for Claude and ChatGPT
+  setupMcpRoutes(app);
 
   // Multi-provider AI Plugin Proxy Routes (Gemini, Claude, ChatGPT)
   app.post("/api/ai/extract-notes", async (req, res) => {
