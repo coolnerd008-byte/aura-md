@@ -76,7 +76,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import Markdown from 'react-markdown';
-import firebaseConfig from '../firebase-applet-config.json';
 import { 
   LineChart, 
   Line, 
@@ -89,17 +88,13 @@ import {
 
 import { ClinicalState, PatientProfile, ClinicalLabs, Vitals, Differential, ManagementStep, WhatIfSimulation, Broadcast, DiscussionMessage, AIPluginSettings } from './types';
 import { parseAmbientTranscript, fetchClinicalReasoning, interpretMedicalImage, compileTranscript, generateManuscript, generatePeerReply, analyzeVitalsTrend, generateSpeech, extractNotesFromImages } from './services/geminiService';
-import { checkUsageLimit, incrementUsage, FREE_WEEKLY_LIMIT, PRO_MONTHLY_LIMIT, validateUsagePeriod, getNextResetDate, getStartOfWeek } from './services/usageService';
+import { FREE_WEEKLY_LIMIT, getNextResetDate, getStartOfWeek } from './services/usageService';
 import { preloadCoreProtocols, getCachedProtocol, getOfflineStatus } from './services/offlineService';
 import { encryptData, decryptData, isEncrypted, hashKey } from './services/securityService';
 import { loadAIPluginSettings, saveAIPluginSettings } from './services/pluginSettingsService';
 import { AI_PROVIDER_CATALOG } from './constants/plugins';
 import MedicalCalculators from './components/Calculators';
 import PluginSettingsView from './components/PluginSettingsView';
-import { auth, db, googleProvider } from './firebase';
-import { signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
-import type { User } from 'firebase/auth';
-import { collection, doc, setDoc, getDocs, query, where, deleteDoc, onSnapshot, updateDoc, getDoc, getDocFromServer } from 'firebase/firestore';
 import fpPromise from '@fingerprintjs/fingerprintjs';
 import html2pdf from 'html2pdf.js';
 import defaultContent from './constants/content.json';
@@ -107,62 +102,8 @@ import defaultContent from './constants/content.json';
 /**
  * Utility for tailwind class merging
  */
-// Login & cloud Firebase sync paused by user request (keep setup intact for later re-activation)
-const AUTH_GATE_ENABLED = false;
-
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
-}
-
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId: string | undefined;
-    email: string | null | undefined;
-    emailVerified: boolean | undefined;
-    isAnonymous: boolean | undefined;
-    tenantId: string | null | undefined;
-    providerInfo: {
-      providerId: string;
-      displayName: string | null;
-      email: string | null;
-      photoUrl: string | null;
-    }[];
-  }
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData.map(provider => ({
-        providerId: provider.providerId,
-        displayName: provider.displayName,
-        email: provider.email,
-        photoUrl: provider.photoURL
-      })) || []
-    },
-    operationType,
-    path
-  }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
 }
 
 function CompiledPatientReport({ patient, latestState, isDisguised }: { patient: PatientProfile, latestState: ClinicalState | null, isDisguised: boolean }) {
@@ -320,208 +261,21 @@ function CompiledReasoningReport({ result }: { result: any }) {
 }
 
 const Logo = ({ id = "main", className = "w-8 h-8", glow, showText, onLogoLoaded }: { id?: string, className?: string, glow?: boolean, showText?: boolean, onLogoLoaded?: (hasLogo: boolean) => void }) => {
-  const [customLogo, setCustomLogo] = useState<string | null>(null);
-  const [logoScale, setLogoScale] = useState<number>(1);
-  const [logoOffsetX, setLogoOffsetX] = useState<number>(0);
-  const [logoOffsetY, setLogoOffsetY] = useState<number>(0);
-  const [containerScale, setContainerScale] = useState<number>(1);
-  const [blendMode, setBlendMode] = useState<string>('normal');
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   useEffect(() => {
-    if (!AUTH_GATE_ENABLED) {
-      setCustomLogo(null);
-      if (onLogoLoaded) onLogoLoaded(false);
-      return;
-    }
-
-    let globalUnsub: (() => void) | null = null;
-    
-    const unsub = onSnapshot(doc(db, 'settings', `logo_${id}`), (docSnap) => {
-      if (docSnap.exists() && docSnap.data().customLogo) {
-        const data = docSnap.data();
-        setCustomLogo(data.customLogo);
-        setLogoScale(data.logoScale || 1);
-        setLogoOffsetX(data.logoOffsetX || 0);
-        setLogoOffsetY(data.logoOffsetY || 0);
-        setContainerScale(data.containerScale || 1);
-        setBlendMode(data.blendMode || 'normal');
-        if (onLogoLoaded) onLogoLoaded(true);
-      } else {
-        // Fallback chain
-        const tryFallbacks = async () => {
-          const fallbacks = ['logo_main', 'logo_sidebar', 'appLogo'].filter(fid => fid !== `logo_${id}`);
-          for (const fid of fallbacks) {
-            try {
-              const snap = await getDoc(doc(db, 'settings', fid));
-              if (snap.exists() && snap.data().customLogo) {
-                const data = snap.data();
-                setCustomLogo(data.customLogo);
-                setLogoScale(data.logoScale || 1);
-                setLogoOffsetX(data.logoOffsetX || 0);
-                setLogoOffsetY(data.logoOffsetY || 0);
-                setContainerScale(data.containerScale || 1);
-                setBlendMode(data.blendMode || 'normal');
-                if (onLogoLoaded) onLogoLoaded(true);
-                return;
-              }
-            } catch (e) {
-              console.error("Fallback fetch error:", e);
-            }
-          }
-          setCustomLogo(null);
-          if (onLogoLoaded) onLogoLoaded(false);
-        };
-        tryFallbacks();
-      }
-    }, (error) => {
-      console.error(`Logo listener error (${id}):`, error);
-    });
-
-    return () => {
-      unsub();
-      if (globalUnsub) globalUnsub();
-    };
-  }, [id]);
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onloadend = (event) => {
-      const base64String = event.target?.result as string;
-      
-      if (file.size < 500 * 1024) {
-        setCustomLogo(base64String);
-        setDoc(doc(db, 'settings', `logo_${id}`), {
-          customLogo: base64String,
-          logoScale,
-          logoOffsetX,
-          logoOffsetY,
-          containerScale,
-          blendMode,
-          updatedAt: Date.now()
-        }, { merge: true }).catch(err => console.error("Error saving logo:", err));
-        return;
-      }
-
-      const img = new Image();
-      img.onload = async () => {
-        const canvas = document.createElement('canvas');
-        const MAX_DIM = 800;
-        let width = img.width;
-        let height = img.height;
-        
-        if (width > height) {
-          if (width > MAX_DIM) {
-            height *= MAX_DIM / width;
-            width = MAX_DIM;
-          }
-        } else {
-          if (height > MAX_DIM) {
-            width *= MAX_DIM / height;
-            height = MAX_DIM;
-          }
-        }
-        
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext('2d')?.drawImage(img, 0, 0, width, height);
-        const compressedBase64 = canvas.toDataURL('image/webp', 0.8);
-        
-        setCustomLogo(compressedBase64);
-        await setDoc(doc(db, 'settings', `logo_${id}`), {
-          customLogo: compressedBase64,
-          logoScale,
-          logoOffsetX,
-          logoOffsetY,
-          containerScale,
-          blendMode,
-          updatedAt: Date.now()
-        }, { merge: true });
-      };
-      img.src = base64String;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const updateScale = async (newScale: number) => {
-    const roundedScale = Math.round(newScale * 10) / 10;
-    setLogoScale(roundedScale);
-    if (auth.currentUser) {
-      await setDoc(doc(db, 'settings', `logo_${id}`), {
-        logoScale: roundedScale,
-        updatedAt: Date.now()
-      }, { merge: true });
-    }
-  };
-
-  const updateOffsetX = async (newOffset: number) => {
-    setLogoOffsetX(newOffset);
-    if (auth.currentUser) {
-      await setDoc(doc(db, 'settings', `logo_${id}`), {
-        logoOffsetX: newOffset,
-        updatedAt: Date.now()
-      }, { merge: true });
-    }
-  };
-
-  const updateOffsetY = async (newOffset: number) => {
-    setLogoOffsetY(newOffset);
-    if (auth.currentUser) {
-      await setDoc(doc(db, 'settings', `logo_${id}`), {
-        logoOffsetY: newOffset,
-        updatedAt: Date.now()
-      }, { merge: true });
-    }
-  };
-
-  const updateContainerScale = async (newScale: number) => {
-    const roundedScale = Math.round(newScale * 10) / 10;
-    setContainerScale(roundedScale);
-    if (auth.currentUser) {
-      await setDoc(doc(db, 'settings', `logo_${id}`), {
-        containerScale: roundedScale,
-        updatedAt: Date.now()
-      }, { merge: true });
-    }
-  };
+    if (onLogoLoaded) onLogoLoaded(false);
+  }, [id, onLogoLoaded]);
 
   return (
     <div className={cn("relative flex items-center justify-center group/logo", className)}>
-      
-      {/* Scaled Inner Container */}
-      <div 
-        className="absolute inset-0 flex items-center justify-center pointer-events-none"
-        style={{
-          transform: containerScale !== 1 ? `scale(${containerScale})` : undefined,
-          transformOrigin: id === 'sidebar' ? 'left center' : 'center center'
-        }}
-      >
-        {customLogo ? (
-          <div className="relative z-10 w-full h-full flex items-center justify-center">
-            <img 
-              src={customLogo} 
-              alt="Custom Logo" 
-              className="max-w-full max-h-full object-contain transition-transform duration-200" 
-              style={{ 
-                transform: `translate(${logoOffsetX}px, ${logoOffsetY}px) scale(${logoScale})`,
-                mixBlendMode: blendMode as any
-              }} 
-              referrerPolicy="no-referrer"
-            />
-          </div>
-        ) : (
-          <div className={cn(
-            "relative z-10 w-full h-full flex items-center justify-center bg-gray-800/50 rounded-full border border-gray-700 border-dashed",
-            glow && "shadow-[0_0_20px_rgba(0,209,255,0.2)] border-cyan-500/30"
-          )}>
-            <span className="text-[10px] text-gray-500 font-bold tracking-tighter">LOGO</span>
-          </div>
-        )}
-        
-        {showText && !customLogo && (
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div className={cn(
+          "relative z-10 w-full h-full flex items-center justify-center bg-gray-800/50 rounded-full border border-gray-700 border-dashed",
+          glow && "shadow-[0_0_20px_rgba(0,209,255,0.2)] border-cyan-500/30"
+        )}>
+          <span className="text-[10px] text-gray-500 font-bold tracking-tighter">LOGO</span>
+        </div>
+
+        {showText && (
           <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap">
             <span className="text-xl font-bold tracking-tight">
               <span className="text-[#00e5ff]">Aura</span><span className="text-[#00d28a]">MD</span>
@@ -531,7 +285,7 @@ const Logo = ({ id = "main", className = "w-8 h-8", glow, showText, onLogoLoaded
       </div>
 
       {/* Home Button Overlay */}
-      <div 
+      <div
         onClick={(e) => {
           e.stopPropagation();
           window.dispatchEvent(new CustomEvent('go-home'));
@@ -540,127 +294,6 @@ const Logo = ({ id = "main", className = "w-8 h-8", glow, showText, onLogoLoaded
         title="Go to Dashboard"
       >
         <LayoutDashboard className="w-3.5 h-3.5 text-white" />
-      </div>
-    </div>
-  );
-};
-
-// Admin UI for Logo Tuning - Extracted to keep the main Logo component clean
-const AdminLogoSettings = ({ id }: { id: string }) => {
-  const [logoScale, setLogoScale] = useState<number>(1);
-  const [logoOffsetX, setLogoOffsetX] = useState<number>(0);
-  const [logoOffsetY, setLogoOffsetY] = useState<number>(0);
-  const [containerScale, setContainerScale] = useState<number>(1);
-  const [blendMode, setBlendMode] = useState<string>('normal');
-  const [customLogo, setCustomLogo] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!AUTH_GATE_ENABLED) return;
-    const unsub = onSnapshot(doc(db, 'settings', `logo_${id}`), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setLogoScale(data.logoScale || 1);
-        setLogoOffsetX(data.logoOffsetX || 0);
-        setLogoOffsetY(data.logoOffsetY || 0);
-        setContainerScale(data.containerScale || 1);
-        setBlendMode(data.blendMode || 'normal');
-        setCustomLogo(data.customLogo || null);
-      }
-    });
-    return () => unsub();
-  }, [id]);
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onloadend = (event) => {
-      const base64String = event.target?.result as string;
-      if (file.size < 500 * 1024) {
-        setDoc(doc(db, 'settings', `logo_${id}`), { customLogo: base64String }, { merge: true });
-        return;
-      }
-      const img = new Image();
-      img.onload = async () => {
-        const canvas = document.createElement('canvas');
-        const MAX_DIM = 800;
-        let width = img.width;
-        let height = img.height;
-        
-        if (width > height) {
-          if (width > MAX_DIM) {
-            height *= MAX_DIM / width;
-            width = MAX_DIM;
-          }
-        } else {
-          if (height > MAX_DIM) {
-            width *= MAX_DIM / height;
-            height = MAX_DIM;
-          }
-        }
-        
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext('2d')?.drawImage(img, 0, 0, width, height);
-        const compressedBase64 = canvas.toDataURL('image/webp', 0.8);
-        await setDoc(doc(db, 'settings', `logo_${id}`), { customLogo: compressedBase64 }, { merge: true });
-      };
-      img.src = base64String;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const updateSetting = async (field: string, value: any) => {
-    await setDoc(doc(db, 'settings', `logo_${id}`), { [field]: value, updatedAt: Date.now() }, { merge: true });
-  };
-
-  return (
-    <div className="space-y-4 p-4 bg-[#121417] rounded-2xl border border-[#2c3137]">
-      <div className="flex items-center justify-between">
-        <label className="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">{id} Logo Tuning</label>
-        <div className="flex gap-2">
-           <button onClick={() => fileInputRef.current?.click()} className="p-1.5 hover:bg-[#2c3137] rounded-lg text-emerald-400" title="Upload">
-             <Upload className="w-3.5 h-3.5" />
-           </button>
-           <button onClick={() => { if(confirm('Remove?')) updateSetting('customLogo', null); }} className="p-1.5 hover:bg-[#2c3137] rounded-lg text-red-400" title="Delete">
-             <Trash2 className="w-3.5 h-3.5" />
-           </button>
-        </div>
-      </div>
-
-      <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept="image/*" />
-
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-1">
-          <div className="flex justify-between text-[9px] text-[#a1aab5] uppercase font-bold"><span>Scale</span><span>{logoScale}x</span></div>
-          <input type="range" min="0.2" max="4" step="0.1" value={logoScale} onChange={(e) => updateSetting('logoScale', parseFloat(e.target.value))} className="w-full h-1 bg-gray-700 rounded-lg appearance-none accent-cyan-500" />
-        </div>
-        <div className="space-y-1">
-          <div className="flex justify-between text-[9px] text-[#a1aab5] uppercase font-bold"><span>Size</span><span>{containerScale}x</span></div>
-          <input type="range" min="0.5" max="3" step="0.1" value={containerScale} onChange={(e) => updateSetting('containerScale', parseFloat(e.target.value))} className="w-full h-1 bg-gray-700 rounded-lg appearance-none accent-emerald-500" />
-        </div>
-        <div className="space-y-1 text-left">
-          <div className="flex justify-between text-[9px] text-[#a1aab5] uppercase font-bold"><span>Vert</span><span>{logoOffsetY}px</span></div>
-          <input type="range" min="-100" max="100" step="1" value={logoOffsetY} onChange={(e) => updateSetting('logoOffsetY', parseInt(e.target.value))} className="w-full h-1 bg-gray-700 rounded-lg appearance-none accent-cyan-500" />
-        </div>
-        <div className="space-y-1 text-left">
-          <div className="flex justify-between text-[9px] text-[#a1aab5] uppercase font-bold"><span>Hori</span><span>{logoOffsetX}px</span></div>
-          <input type="range" min="-100" max="100" step="1" value={logoOffsetX} onChange={(e) => updateSetting('logoOffsetX', parseInt(e.target.value))} className="w-full h-1 bg-gray-700 rounded-lg appearance-none accent-cyan-500" />
-        </div>
-      </div>
-      
-      <div className="space-y-1">
-        <label className="text-[9px] font-bold text-[#a1aab5] uppercase tracking-wider">Blend Mode</label>
-        <select value={blendMode} onChange={(e) => updateSetting('blendMode', e.target.value)} className="w-full bg-[#1e2226] border border-[#2c3137] rounded-lg py-1 px-2 text-[10px] text-white">
-          <option value="normal">Normal</option>
-          <option value="multiply">Multiply</option>
-          <option value="screen">Screen</option>
-          <option value="overlay">Overlay</option>
-          <option value="darken">Darken</option>
-          <option value="lighten">Lighten</option>
-        </select>
       </div>
     </div>
   );
@@ -682,18 +315,7 @@ const renderFormattedText = (text: string) => {
   });
 };
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'settings', 'content'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration.");
-    }
-  }
-}
-if (AUTH_GATE_ENABLED) {
-  testConnection();
-}
+
 
 const disguiseText = (text: string | number | undefined, type: 'name' | 'mrn' | 'text' | 'age' | 'gender', isDisguised: boolean, patient?: { name: string, mrn?: string }) => {
   if (text === undefined || text === null) return '';
@@ -754,7 +376,6 @@ const disguiseText = (text: string | number | undefined, type: 'name' | 'mrn' | 
 };
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
   const [hasCustomLogo, setHasCustomLogo] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isDisguised, setIsDisguised] = useState(() => {
@@ -778,46 +399,6 @@ export default function App() {
   const [privacyPolicyContent, setPrivacyPolicyContent] = useState(defaultContent.privacyPolicy || '');
   const [isEditingContent, setIsEditingContent] = useState(false);
   const [currentView, setCurrentView] = useState<'dashboard' | 'library' | 'research' | 'nexus' | 'clinical-reasoning' | 'ehr-integration' | 'plugin-settings' | 'pricing' | 'privacy-policy' | 'calculators'>('dashboard');
-
-  useEffect(() => {
-    if (!user) return;
-    
-    const checkAndInitUser = async () => {
-      try {
-        const usageRef = doc(db, 'usage', user.uid);
-        const userRef = doc(db, 'users', user.uid);
-        
-        const [usageSnap, userSnap] = await Promise.all([
-          getDoc(usageRef),
-          getDoc(userRef)
-        ]);
-        
-        if (!usageSnap.exists()) {
-          console.log("Initializing usage record for new user...");
-          await setDoc(usageRef, {
-            id: user.uid,
-            isPremium: false,
-            dailyCount: 0,
-            lastUsageDate: getStartOfWeek()
-          });
-        }
-        
-        if (!userSnap.exists()) {
-          console.log("Initializing profile record for new user...");
-          await setDoc(userRef, {
-            email: user.email || `${user.uid}@example.com`,
-            role: 'Physician',
-            institute: '',
-            createdAt: Date.now()
-          });
-        }
-      } catch (e) {
-        console.error("Error syncing user profile:", e);
-      }
-    };
-    
-    checkAndInitUser();
-  }, [user]);
 
   useEffect(() => {
     const injectedEnv = (window as any).process?.env;
@@ -848,45 +429,11 @@ export default function App() {
 
     const loadContent = async () => {
       try {
-        // First try Firestore for the most up-to-date content when cloud auth/sync is active
-        const contentPath = 'settings/content';
-        let contentDoc;
-        if (AUTH_GATE_ENABLED) {
-          try {
-            contentDoc = await getDoc(doc(db, 'settings', 'content'));
-          } catch (error) {
-            handleFirestoreError(error, OperationType.GET, contentPath);
-            // If we can't even read from Firestore, we'll fall back to API
-          }
-        }
-
-        if (contentDoc && contentDoc.exists()) {
-          const data = contentDoc.data();
-          if (data.pricing) setPricingContent(data.pricing);
-          if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
-          console.log("Content loaded from Firestore");
-          return;
-        }
-
-        // Fallback to API/local file if Firestore is paused, empty, or unavailable
         const response = await fetch('/api/load-content');
         if (response.ok) {
           const data = await response.json();
           if (data.pricing) setPricingContent(data.pricing);
           if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
-          
-          // Seed Firestore if we got data from the file AND user is likely admin
-          if (AUTH_GATE_ENABLED && (data.pricing || data.privacyPolicy) && (auth.currentUser?.email === 'dowites.msf@gmail.com' || auth.currentUser?.email === 'coolnerd008@gmail.com')) {
-            try {
-              await setDoc(doc(db, 'settings', 'content'), {
-                pricing: data.pricing || pricingContent,
-                privacyPolicy: data.privacyPolicy || privacyPolicyContent,
-                updatedAt: Date.now()
-              });
-            } catch (error) {
-              handleFirestoreError(error, OperationType.WRITE, contentPath);
-            }
-          }
         }
       } catch (error) {
         console.error("Error loading content:", error);
@@ -898,26 +445,15 @@ export default function App() {
   useEffect(() => {
     if (currentView === 'pricing' || currentView === 'privacy-policy') {
       const loadContent = async () => {
-        const contentPath = 'settings/content';
         try {
-          let contentDoc;
-          if (AUTH_GATE_ENABLED) {
-            contentDoc = await getDoc(doc(db, 'settings', 'content'));
-          }
-          if (contentDoc && contentDoc.exists()) {
-            const data = contentDoc.data();
+          const response = await fetch('/api/load-content');
+          if (response.ok) {
+            const data = await response.json();
             if (data.pricing) setPricingContent(data.pricing);
             if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
-          } else {
-            const response = await fetch('/api/load-content');
-            if (response.ok) {
-              const data = await response.json();
-              if (data.pricing) setPricingContent(data.pricing);
-              if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
-            }
           }
         } catch (error) {
-          handleFirestoreError(error, OperationType.GET, contentPath);
+          console.error("Error loading content:", error);
         }
       };
       loadContent();
@@ -925,35 +461,20 @@ export default function App() {
   }, [currentView]);
 
   const saveContent = async () => {
-    const contentPath = 'settings/content';
     try {
-      if (AUTH_GATE_ENABLED) {
-        // Save to Firestore (Primary)
-        await setDoc(doc(db, 'settings', 'content'), {
-          pricing: pricingContent,
-          privacyPolicy: privacyPolicyContent,
-          updatedAt: Date.now()
-        });
-      }
-
-      // Save to local server endpoint
       const res = await fetch('/api/save-content', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pricing: pricingContent, privacyPolicy: privacyPolicyContent })
       });
-      if (!res.ok && !AUTH_GATE_ENABLED) {
+      if (!res.ok) {
         throw new Error('Failed to save content locally');
       }
 
       setIsEditingContent(false);
-      alert(AUTH_GATE_ENABLED ? "Content saved successfully to cloud storage!" : "Content saved successfully!");
+      alert("Content saved successfully!");
     } catch (error) {
-      if (AUTH_GATE_ENABLED) {
-        handleFirestoreError(error, OperationType.WRITE, contentPath);
-      } else {
-        console.error("Error saving content:", error);
-      }
+      console.error("Error saving content:", error);
       alert("Failed to save content. Check permissions.");
     }
   };
@@ -979,7 +500,7 @@ export default function App() {
     };
     getFingerprint();
   }, []);
-  const [isLoading, setIsLoading] = useState(AUTH_GATE_ENABLED);
+  const [isLoading, setIsLoading] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showInstallBanner, setShowInstallBanner] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -1117,225 +638,56 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!AUTH_GATE_ENABLED) {
-      try {
-        const raw = localStorage.getItem('auramd_local_usage_v1');
-        const currentWeek = getStartOfWeek();
-        const parsed = raw ? JSON.parse(raw) : null;
-        const count = parsed && parsed.lastUsageDate === currentWeek ? Number(parsed.count || 0) : 0;
-        setUsageInfo({ count, limit: FREE_WEEKLY_LIMIT, isPremium: false });
-        setSubscriptionTier('free');
-      } catch {
-        setUsageInfo({ count: 0, limit: FREE_WEEKLY_LIMIT, isPremium: false });
-      }
-      return;
+    try {
+      const raw = localStorage.getItem('auramd_local_usage_v1');
+      const currentWeek = getStartOfWeek();
+      const parsed = raw ? JSON.parse(raw) : null;
+      const count = parsed && parsed.lastUsageDate === currentWeek ? Number(parsed.count || 0) : 0;
+      setUsageInfo({ count, limit: FREE_WEEKLY_LIMIT, isPremium: false });
+      setSubscriptionTier('free');
+    } catch {
+      setUsageInfo({ count: 0, limit: FREE_WEEKLY_LIMIT, isPremium: false });
     }
-
-    if (!user) {
-      setUsageInfo(null);
-      setUsageMessage(null);
-      prevIsPremium.current = null;
-      return;
-    }
-
-    // Use a listener for real-time updates (like Zapier upgrading the user)
-    const usageRef = doc(db, 'usage', user.uid);
-    const unsubscribeUsage = onSnapshot(usageRef, (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        const isPremium = data.isPremium || false;
-        setSubscriptionTier(isPremium ? 'pro' : 'free');
-        
-        // Success Alert Logic: Trigger when transitioning from false to true
-        if (prevIsPremium.current === false && isPremium === true) {
-          alert('Congratulations! Your account has been upgraded to Aura Pro. New high-volume limits (125/mo) are now active.');
-        }
-        
-        prevIsPremium.current = isPremium;
-        
-        const limit = isPremium ? PRO_MONTHLY_LIMIT : FREE_WEEKLY_LIMIT;
-        const currentCount = validateUsagePeriod(data);
-        
-        setUsageInfo({
-          count: currentCount,
-          limit: limit,
-          isPremium: isPremium
-        });
-      } else {
-        // Fallback for new users before first use
-        setUsageInfo({ count: 0, limit: FREE_WEEKLY_LIMIT, isPremium: false });
-        setSubscriptionTier('free');
-        prevIsPremium.current = false;
-      }
-    }, (error) => {
-      console.error("Error listening to usage updates:", error);
-    });
-
-    // Also handle non-logged in device usage (non-realtime is fine here as devices don't "upgrade")
-    if (deviceId && !user) {
-      checkUsageLimit(null, deviceId).then(usage => {
-        setUsageInfo({ count: usage.count, limit: usage.limit, isPremium: usage.isPremium });
-        setUsageMessage(usage.message || null);
-      });
-    }
-
-    return () => unsubscribeUsage();
-  }, [user, deviceId]);
+  }, [deviceId]);
 
   useEffect(() => {
-    if (!AUTH_GATE_ENABLED || !user) return;
-    
-    // Clean up any checkout parameters from URL without performing mutations
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('upgrade_success') === 'true' || urlParams.get('checkout_success') === 'true') {
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (!AUTH_GATE_ENABLED) {
-      try {
-        const raw = localStorage.getItem('auramd_local_patients_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            const localPatients: PatientProfile[] = parsed.map((data: any) => {
-              let name = data.name;
-              let mrn = data.mrn;
-              let history = Array.isArray(data.history) ? data.history : JSON.parse(data.history || '[]');
-              let personalNotes = data.personalNotes || '';
-              if (privacyKey) {
-                if (isEncrypted(name)) name = decryptData(name, privacyKey);
-                if (isEncrypted(mrn)) mrn = decryptData(mrn, privacyKey);
-                if (typeof data.history === 'string' && isEncrypted(data.history)) {
-                  history = JSON.parse(decryptData(data.history, privacyKey));
-                }
-                if (isEncrypted(personalNotes)) personalNotes = decryptData(personalNotes, privacyKey);
+    try {
+      const raw = localStorage.getItem('auramd_local_patients_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const localPatients: PatientProfile[] = parsed.map((data: any) => {
+            let name = data.name;
+            let mrn = data.mrn;
+            let history = Array.isArray(data.history) ? data.history : JSON.parse(data.history || '[]');
+            let personalNotes = data.personalNotes || '';
+            if (privacyKey) {
+              if (isEncrypted(name)) name = decryptData(name, privacyKey);
+              if (isEncrypted(mrn)) mrn = decryptData(mrn, privacyKey);
+              if (typeof data.history === 'string' && isEncrypted(data.history)) {
+                history = JSON.parse(decryptData(data.history, privacyKey));
               }
-              return { ...data, name, mrn, history, personalNotes };
-            });
-            setPatients(localPatients);
-          }
-        }
-      } catch (e) {
-        console.error('Error loading local patients:', e);
-      }
-      setIsLoading(false);
-      return;
-    }
-    if (!user) {
-      setPatients([]);
-      setIsLoading(false);
-      return;
-    }
-
-    const q = query(collection(db, 'patients'), where('userId', '==', user.uid));
-    const unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-      const fetchedPatients: PatientProfile[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        try {
-          let name = data.name;
-          let mrn = data.mrn;
-          let historyStr = data.history;
-          let personalNotes = data.personalNotes || '';
-
-          // Decrypt if necessary
-          if (privacyKey) {
-            if (isEncrypted(name)) name = decryptData(name, privacyKey);
-            if (isEncrypted(mrn)) mrn = decryptData(mrn, privacyKey);
-            if (isEncrypted(historyStr)) historyStr = decryptData(historyStr, privacyKey);
-            if (isEncrypted(personalNotes)) personalNotes = decryptData(personalNotes, privacyKey);
-          }
-
-          fetchedPatients.push({
-            id: data.id,
-            name: name,
-            mrn: mrn,
-            age: data.age,
-            gender: data.gender,
-            history: JSON.parse(historyStr),
-            isArchived: data.isArchived,
-            personalNotes: personalNotes,
-            createdAt: data.createdAt
+              if (isEncrypted(personalNotes)) personalNotes = decryptData(personalNotes, privacyKey);
+            }
+            return { ...data, name, mrn, history, personalNotes };
           });
-        } catch (e) {
-          console.error("Error parsing/decrypting patient", data.id, e);
+          setPatients(localPatients);
         }
-      });
-      setPatients(fetchedPatients);
-      setIsLoading(false);
-    }, (error) => {
-      console.error("Patients snapshot error:", error);
-      setIsLoading(false); // Ensure loader disappears even on error
-      handleFirestoreError(error, OperationType.LIST, 'patients');
-    });
-
-    return () => unsubscribeSnapshot();
-  }, [user]);
+      }
+    } catch (e) {
+      console.error('Error loading local patients:', e);
+    }
+    setIsLoading(false);
+  }, []);
 
   useEffect(() => {
-    if (!AUTH_GATE_ENABLED) {
-      try {
-        const raw = localStorage.getItem('auramd_local_library_v1');
-        setLibraryItems(raw ? JSON.parse(raw) : []);
-      } catch {
-        setLibraryItems([]);
-      }
-      return;
-    }
-    if (!user) {
+    try {
+      const raw = localStorage.getItem('auramd_local_library_v1');
+      setLibraryItems(raw ? JSON.parse(raw) : []);
+    } catch {
       setLibraryItems([]);
-      return;
     }
-    const unsubscribe = onSnapshot(doc(db, 'settings', `libraryItems_${user.uid}`), (docSnap) => {
-      if (docSnap.exists()) {
-        setLibraryItems(docSnap.data().items || []);
-      } else {
-        setLibraryItems([]);
-      }
-    }, (error) => {
-      console.error("Error fetching library items:", error);
-    });
-    return () => unsubscribe();
-  }, [user]);
-
-  // Real-time Global Broadcasts
-  useEffect(() => {
-    if (!AUTH_GATE_ENABLED || !user) return;
-    const broadcastsRef = collection(db, 'broadcasts');
-    const q = query(broadcastsRef);
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const fetched: Broadcast[] = [];
-      snapshot.forEach((doc) => {
-        fetched.push({ id: doc.id, ...doc.data() } as Broadcast);
-      });
-      setGlobalBroadcasts(fetched.sort((a, b) => b.createdAt - a.createdAt));
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'broadcasts');
-    });
-    return () => unsubscribe();
-  }, [user]);
-
-  // Real-time Broadcast Messages (Peer Discussion)
-  useEffect(() => {
-    if (!AUTH_GATE_ENABLED || !user || !selectedBroadcastId) {
-      if (!selectedBroadcastId) setActiveBroadcastMessages([]);
-      return;
-    }
-    const messagesRef = collection(db, 'broadcasts', selectedBroadcastId, 'messages');
-    const q = query(messagesRef);
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const fetched: DiscussionMessage[] = [];
-      snapshot.forEach((doc) => {
-        fetched.push({ id: doc.id, ...doc.data() } as DiscussionMessage);
-      });
-      setActiveBroadcastMessages(fetched.sort((a, b) => a.timestamp - b.timestamp));
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, `broadcasts/${selectedBroadcastId}/messages`);
-    });
-    return () => unsubscribe();
-  }, [user, selectedBroadcastId]);
+  }, []);
 
   useEffect(() => {
     const handleMessage = async (event: MessageEvent) => {
@@ -1487,7 +839,7 @@ export default function App() {
     const newDiscussion = {
       id: Date.now().toString(),
       title: newNexusTitle,
-      author: user?.displayName || 'Physician',
+      author: 'Physician',
       institute: 'AuraMD Network',
       replies: 0,
       time: 'Just now'
@@ -1514,18 +866,10 @@ export default function App() {
   };
 
   const saveLibraryItemsToFirestore = async (newItems: any[]) => {
-    if (!AUTH_GATE_ENABLED || !user) {
-      try {
-        localStorage.setItem('auramd_local_library_v1', JSON.stringify(newItems));
-      } catch (error) {
-        console.error("Error saving local library items:", error);
-      }
-      return;
-    }
     try {
-      await setDoc(doc(db, 'settings', `libraryItems_${user.uid}`), { items: newItems });
+      localStorage.setItem('auramd_local_library_v1', JSON.stringify(newItems));
     } catch (error) {
-      console.error("Error saving library items:", error);
+      console.error("Error saving local library items:", error);
     }
   };
 
@@ -1763,96 +1107,52 @@ export default function App() {
   };
 
   const savePatientToFirestore = async (patient: PatientProfile) => {
-    if (!AUTH_GATE_ENABLED || !user) {
-      try {
-        let name = patient.name;
-        let mrn = patient.mrn || '';
-        let historyData: any = patient.history;
-        let personalNotes = patient.personalNotes || '';
-
-        if (isStrictHIPAAMode && privacyKey) {
-          name = encryptData(name, privacyKey);
-          mrn = encryptData(mrn, privacyKey);
-          historyData = encryptData(JSON.stringify(patient.history), privacyKey);
-          personalNotes = encryptData(personalNotes, privacyKey);
-        }
-
-        const record = {
-          ...patient,
-          name,
-          mrn,
-          history: historyData,
-          personalNotes,
-          updatedAt: Date.now(),
-          createdAt: patient.createdAt || Date.now(),
-        };
-        const raw = localStorage.getItem('auramd_local_patients_v1');
-        const existing = raw ? JSON.parse(raw) : [];
-        const list = Array.isArray(existing) ? existing : [];
-        const idx = list.findIndex((p: any) => p.id === patient.id);
-        if (idx >= 0) list[idx] = record;
-        else list.push(record);
-        localStorage.setItem('auramd_local_patients_v1', JSON.stringify(list));
-      } catch (error) {
-        console.error('Error saving local patient:', error);
-      }
-      return;
-    }
     try {
       let name = patient.name;
       let mrn = patient.mrn || '';
-      let historyStr = JSON.stringify(patient.history);
+      let historyData: any = patient.history;
       let personalNotes = patient.personalNotes || '';
 
-      // Encrypt if strict mode is on or if we have a key
       if (isStrictHIPAAMode && privacyKey) {
         name = encryptData(name, privacyKey);
         mrn = encryptData(mrn, privacyKey);
-        historyStr = encryptData(historyStr, privacyKey);
+        historyData = encryptData(JSON.stringify(patient.history), privacyKey);
         personalNotes = encryptData(personalNotes, privacyKey);
       }
 
-      const patientData = {
-        id: patient.id,
-        userId: user.uid,
-        deviceId: deviceId || 'unknown',
-        name: name,
-        mrn: mrn,
-        age: patient.age || 0,
-        gender: patient.gender || 'Male',
-        history: historyStr,
-        isArchived: patient.isArchived,
-        personalNotes: personalNotes,
-        createdAt: patient.createdAt || Date.now(),
+      const record = {
+        ...patient,
+        name,
+        mrn,
+        history: historyData,
+        personalNotes,
         updatedAt: Date.now(),
-        isEncrypted: !!(isStrictHIPAAMode && privacyKey)
+        createdAt: patient.createdAt || Date.now(),
       };
-      await setDoc(doc(db, 'patients', patient.id), patientData);
+      const raw = localStorage.getItem('auramd_local_patients_v1');
+      const existing = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(existing) ? existing : [];
+      const idx = list.findIndex((p: any) => p.id === patient.id);
+      if (idx >= 0) list[idx] = record;
+      else list.push(record);
+      localStorage.setItem('auramd_local_patients_v1', JSON.stringify(list));
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `patients/${patient.id}`);
+      console.error('Error saving local patient:', error);
     }
   };
 
   const deletePatientFromFirestore = async (id: string) => {
-    if (!AUTH_GATE_ENABLED || !user) {
-      try {
-        const raw = localStorage.getItem('auramd_local_patients_v1');
-        const existing = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(existing)) {
-          localStorage.setItem(
-            'auramd_local_patients_v1',
-            JSON.stringify(existing.filter((p: any) => p.id !== id))
-          );
-        }
-      } catch (error) {
-        console.error('Error deleting local patient:', error);
-      }
-      return;
-    }
     try {
-      await deleteDoc(doc(db, 'patients', id));
+      const raw = localStorage.getItem('auramd_local_patients_v1');
+      const existing = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(existing)) {
+        localStorage.setItem(
+          'auramd_local_patients_v1',
+          JSON.stringify(existing.filter((p: any) => p.id !== id))
+        );
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `patients/${id}`);
+      console.error('Error deleting local patient:', error);
     }
   };
 
@@ -1893,7 +1193,6 @@ export default function App() {
   };
 
   const clearPatientHistory = async (patientId: string) => {
-    if (AUTH_GATE_ENABLED && !user) return;
     if (!window.confirm('Are you sure you want to clear this patient\'s history? This cannot be undone.')) return;
     try {
       let updatedPatientToSave: PatientProfile | undefined;
@@ -2010,105 +1309,66 @@ export default function App() {
   };
 
   const handleAIOperation = async (operation: () => Promise<void>) => {
-    if (!AUTH_GATE_ENABLED) {
-      const currentWeek = getStartOfWeek();
-      let currentCount = 0;
-      try {
-        const raw = localStorage.getItem('auramd_local_usage_v1');
-        const parsed = raw ? JSON.parse(raw) : null;
-        if (parsed && parsed.lastUsageDate === currentWeek) {
-          currentCount = Number(parsed.count || 0);
-        }
-      } catch {}
-
-      await operation();
-
-      const nextCount = currentCount + 1;
-      try {
-        localStorage.setItem(
-          'auramd_local_usage_v1',
-          JSON.stringify({ lastUsageDate: currentWeek, count: nextCount })
-        );
-      } catch {}
-      setUsageInfo({ count: nextCount, limit: FREE_WEEKLY_LIMIT, isPremium: false });
-      return;
-    }
-
-    const trackingUserId = user ? user.uid : null;
-    
-    let usageAllowed = true;
+    const currentWeek = getStartOfWeek();
+    let currentCount = 0;
     try {
-      const usage = await checkUsageLimit(trackingUserId, deviceId);
-      setUsageInfo({ count: usage.count, limit: usage.limit, isPremium: usage.isPremium });
-      setUsageMessage(usage.message || null);
-      usageAllowed = usage.allowed;
-    } catch (error) {
-      console.error('Usage check failed, proceeding anyway:', error);
-    }
-
-    if (!usageAllowed) {
-      setIsUsageLimitModalOpen(true);
-      return;
-    }
-
-    try {
-      await operation();
-      
-      try {
-        await incrementUsage(trackingUserId, deviceId);
-        const updatedUsage = await checkUsageLimit(trackingUserId, deviceId);
-        setUsageInfo({ count: updatedUsage.count, limit: updatedUsage.limit, isPremium: updatedUsage.isPremium });
-      } catch (usageUpdateError) {
-        console.error('Failed to update usage after operation:', usageUpdateError);
+      const raw = localStorage.getItem('auramd_local_usage_v1');
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && parsed.lastUsageDate === currentWeek) {
+        currentCount = Number(parsed.count || 0);
       }
-    } catch (opError) {
-      console.error('AI Operation failed:', opError);
-      throw opError; // Re-throw so the caller can handle it if needed
-    }
+    } catch {}
+
+    await operation();
+
+    const nextCount = currentCount + 1;
+    try {
+      localStorage.setItem(
+        'auramd_local_usage_v1',
+        JSON.stringify({ lastUsageDate: currentWeek, count: nextCount })
+      );
+    } catch {}
+    setUsageInfo({ count: nextCount, limit: FREE_WEEKLY_LIMIT, isPremium: false });
   };
 
   const handleNexusBroadcast = async (patient: PatientProfile) => {
-    if (!user || isBroadcasting) return;
+    if (isBroadcasting) return;
     setIsBroadcasting(true);
-    
+
     try {
-      // 1. Generate de-identified summary for global peer review
       let summaryText = "";
       if (patient.history && patient.history.length > 0) {
         summaryText = patient.history[patient.history.length - 1].historyNote;
       }
-      
-      const deIdentifiedSummary = isStrictHIPAAMode 
+
+      const deIdentifiedSummary = isStrictHIPAAMode
         ? disguiseText(summaryText, 'text', true, patient)
         : summaryText;
-      
+
       const broadcastId = Math.random().toString(36).substr(2, 9);
       const newBroadcast: Broadcast = {
         id: broadcastId,
-        userId: user.uid,
-        userEmail: user.email || 'Anonymous Physician',
+        userId: 'local-physician',
+        userEmail: 'Local Physician',
         patientName: isStrictHIPAAMode ? disguiseText(patient.name, 'name', true) : patient.name,
         summary: deIdentifiedSummary,
         tags: ['Peer Review', 'Clinical Discussion'],
         createdAt: Date.now()
       };
-      
-      await setDoc(doc(db, 'broadcasts', broadcastId), newBroadcast);
-      
-      // Auto-post a system message
-      const messageId = 'system-' + Date.now();
-      await setDoc(doc(collection(db, 'broadcasts', broadcastId, 'messages'), messageId), {
-        id: messageId,
-        userId: 'system',
-        userEmail: 'Aura System',
-        message: `Case broadcasted by ${user.email}. Peer physicians across the global Nexus network are now reviewing the findings.`,
-        timestamp: Date.now()
-      });
 
-      // Navigate to feed and select the new broadcast
+      setGlobalBroadcasts(prev => [newBroadcast, ...prev]);
+      setActiveBroadcastMessages([
+        {
+          id: 'system-' + Date.now(),
+          userId: 'system',
+          userEmail: 'Aura System',
+          message: 'Case broadcasted locally for peer discussion.',
+          timestamp: Date.now()
+        }
+      ]);
+
       setNexusSection('feed');
       setSelectedBroadcastId(broadcastId);
-      // alert('Case broadcasted globally for peer discussion.');
     } catch (error) {
       console.error("Error broadcasting case:", error);
       alert('Failed to broadcast case. Please try again.');
@@ -2118,26 +1378,19 @@ export default function App() {
   };
 
   const handleNexusSendMessage = async () => {
-    if (!user || !selectedBroadcastId || !nexusChatInput.trim()) return;
-    
+    if (!selectedBroadcastId || !nexusChatInput.trim()) return;
+
     const messageId = Math.random().toString(36).substr(2, 9);
     const newMessage: DiscussionMessage = {
       id: messageId,
-      userId: user.uid,
-      userEmail: user.email || 'Anonymous',
+      userId: 'local-physician',
+      userEmail: 'Local Physician',
       message: nexusChatInput,
       timestamp: Date.now()
     };
-    
+
     setNexusChatInput('');
-    
-    try {
-      const messagesRef = doc(collection(db, 'broadcasts', selectedBroadcastId, 'messages'), messageId);
-      await setDoc(messagesRef, newMessage);
-    } catch (error) {
-      console.error("Error sending peer message:", error);
-      alert('Failed to send message.');
-    }
+    setActiveBroadcastMessages(prev => [...prev, newMessage]);
   };
 
   const handleGenerateManuscript = async (patient: PatientProfile) => {
@@ -3150,11 +2403,11 @@ Generated by AuraMD Ambient Pilot
                         {/* User Profile */}
                         <div className="flex items-center gap-3 px-1 border-b border-[#2c3137] pb-4 mb-2">
                           <div className="w-10 h-10 rounded-full bg-cyan-600 flex items-center justify-center shrink-0 text-white font-bold text-sm shadow-lg shadow-cyan-500/20">
-                            {(user?.displayName?.[0] || user?.email?.[0] || 'D').toUpperCase()}
+                            D
                           </div>
                           <div className="text-xs whitespace-nowrap overflow-hidden flex-1 text-left">
-                            <p className="font-bold text-white truncate">{user?.displayName || 'Physician'}</p>
-                            <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email || 'Local Workspace'}</p>
+                            <p className="font-bold text-white truncate">Physician</p>
+                            <p className="text-[#a1aab5] truncate text-[10px] font-medium">Local Workspace</p>
                           </div>
                         </div>
 
@@ -3287,11 +2540,11 @@ Generated by AuraMD Ambient Pilot
 
                 <div className="flex items-center mt-2 gap-3 px-2">
                   <div className="w-9 h-9 rounded-full bg-cyan-600 flex items-center justify-center shrink-0 text-white font-bold text-sm shadow-lg shadow-cyan-500/20">
-                    {(user?.displayName?.[0] || user?.email?.[0] || 'D').toUpperCase()}
+                    D
                   </div>
                   <div className="text-xs whitespace-nowrap overflow-hidden flex-1">
-                    <p className="font-bold text-white truncate">{user?.displayName || 'Physician'}</p>
-                    <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email || 'Local Workspace'}</p>
+                    <p className="font-bold text-white truncate">Physician</p>
+                    <p className="text-[#a1aab5] truncate text-[10px] font-medium">Local Workspace</p>
                   </div>
                 </div>
 
@@ -4446,14 +3699,14 @@ Generated by AuraMD Ambient Pilot
                       
                       <div className="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-hide min-h-[400px]">
                         {activeBroadcastMessages.map((msg) => (
-                          <div key={msg.id} className={cn("flex flex-col max-w-[85%]", msg.userId === user?.uid ? "ml-auto items-end" : "items-start")}>
+                          <div key={msg.id} className={cn("flex flex-col max-w-[85%]", msg.userId === 'local-physician' ? "ml-auto items-end" : "items-start")}>
                             <div className="flex items-center gap-2 mb-1.5 px-1">
                               <span className="text-[9px] font-bold text-[#a1aab5] uppercase tracking-widest">{msg.userEmail}</span>
                               <span className="text-[9px] text-[#3a4149]">{new Date(msg.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
                             </div>
                             <div className={cn(
                               "px-4 py-2.5 rounded-2xl text-sm shadow-xl",
-                              msg.userId === user?.uid 
+                              msg.userId === 'local-physician'
                                 ? "bg-cyan-600 text-white rounded-tr-none" 
                                 : msg.userId === 'system'
                                   ? "bg-[#1e2226] text-cyan-400 italic text-[10px] animate-pulse w-full text-center rounded-lg border border-cyan-500/20"
@@ -5636,19 +4889,7 @@ Generated by AuraMD Ambient Pilot
                   </div>
                 </div>
 
-                {/* Brand Customization */}
-                {auth.currentUser && (
-                  <div className="space-y-4">
-                    <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-widest flex items-center gap-2">
-                       <ImageIcon className="w-4 h-4" />
-                       Brand Customization
-                    </h4>
-                    <div className="space-y-4">
-                      <AdminLogoSettings id="sidebar" />
-                      <AdminLogoSettings id="main" />
-                    </div>
-                  </div>
-                )}
+
 
                 <div className="space-y-2">
                   <h4 className="text-sm font-bold text-[#a1aab5] uppercase tracking-widest">Device Info</h4>

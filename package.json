@@ -25,7 +25,6 @@
     "crypto-js": "^4.2.0",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
-    "firebase": "^10.12.0",
     "framer-motion": "^12.38.0",
     "html2pdf.js": "^0.14.0",
     "idb": "^8.0.3",
@@ -42,7 +41,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@firebase/eslint-plugin-security-rules": "^0.0.1",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/react": "^19.2.14",
