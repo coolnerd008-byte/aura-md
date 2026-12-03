@@ -107,6 +107,9 @@ import defaultContent from './constants/content.json';
 /**
  * Utility for tailwind class merging
  */
+// Login & cloud Firebase sync paused by user request (keep setup intact for later re-activation)
+const AUTH_GATE_ENABLED = false;
+
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -326,6 +329,12 @@ const Logo = ({ id = "main", className = "w-8 h-8", glow, showText, onLogoLoaded
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!AUTH_GATE_ENABLED) {
+      setCustomLogo(null);
+      if (onLogoLoaded) onLogoLoaded(false);
+      return;
+    }
+
     let globalUnsub: (() => void) | null = null;
     
     const unsub = onSnapshot(doc(db, 'settings', `logo_${id}`), (docSnap) => {
@@ -547,6 +556,7 @@ const AdminLogoSettings = ({ id }: { id: string }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!AUTH_GATE_ENABLED) return;
     const unsub = onSnapshot(doc(db, 'settings', `logo_${id}`), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
@@ -681,7 +691,9 @@ async function testConnection() {
     }
   }
 }
-testConnection();
+if (AUTH_GATE_ENABLED) {
+  testConnection();
+}
 
 const disguiseText = (text: string | number | undefined, type: 'name' | 'mrn' | 'text' | 'age' | 'gender', isDisguised: boolean, patient?: { name: string, mrn?: string }) => {
   if (text === undefined || text === null) return '';
@@ -743,7 +755,7 @@ const disguiseText = (text: string | number | undefined, type: 'name' | 'mrn' | 
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [isAuthReady, setIsAuthReady] = useState(!AUTH_GATE_ENABLED);
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authRole, setAuthRole] = useState('Physician');
@@ -857,14 +869,16 @@ export default function App() {
 
     const loadContent = async () => {
       try {
-        // First try Firestore for the most up-to-date content
+        // First try Firestore for the most up-to-date content when cloud auth/sync is active
         const contentPath = 'settings/content';
         let contentDoc;
-        try {
-          contentDoc = await getDoc(doc(db, 'settings', 'content'));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.GET, contentPath);
-          // If we can't even read from Firestore, we'll fall back to API
+        if (AUTH_GATE_ENABLED) {
+          try {
+            contentDoc = await getDoc(doc(db, 'settings', 'content'));
+          } catch (error) {
+            handleFirestoreError(error, OperationType.GET, contentPath);
+            // If we can't even read from Firestore, we'll fall back to API
+          }
         }
 
         if (contentDoc && contentDoc.exists()) {
@@ -875,8 +889,7 @@ export default function App() {
           return;
         }
 
-        // Fallback to API/local file if Firestore is empty or read failed
-        console.log("Firestore content empty or unavailable, fetching from /api/load-content...");
+        // Fallback to API/local file if Firestore is paused, empty, or unavailable
         const response = await fetch('/api/load-content');
         if (response.ok) {
           const data = await response.json();
@@ -884,7 +897,7 @@ export default function App() {
           if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
           
           // Seed Firestore if we got data from the file AND user is likely admin
-          if ((data.pricing || data.privacyPolicy) && (auth.currentUser?.email === 'dowites.msf@gmail.com' || auth.currentUser?.email === 'coolnerd008@gmail.com')) {
+          if (AUTH_GATE_ENABLED && (data.pricing || data.privacyPolicy) && (auth.currentUser?.email === 'dowites.msf@gmail.com' || auth.currentUser?.email === 'coolnerd008@gmail.com')) {
             try {
               await setDoc(doc(db, 'settings', 'content'), {
                 pricing: data.pricing || pricingContent,
@@ -908,8 +921,11 @@ export default function App() {
       const loadContent = async () => {
         const contentPath = 'settings/content';
         try {
-          const contentDoc = await getDoc(doc(db, 'settings', 'content'));
-          if (contentDoc.exists()) {
+          let contentDoc;
+          if (AUTH_GATE_ENABLED) {
+            contentDoc = await getDoc(doc(db, 'settings', 'content'));
+          }
+          if (contentDoc && contentDoc.exists()) {
             const data = contentDoc.data();
             if (data.pricing) setPricingContent(data.pricing);
             if (data.privacyPolicy) setPrivacyPolicyContent(data.privacyPolicy);
@@ -932,25 +948,34 @@ export default function App() {
   const saveContent = async () => {
     const contentPath = 'settings/content';
     try {
-      // Save to Firestore (Primary)
-      await setDoc(doc(db, 'settings', 'content'), {
-        pricing: pricingContent,
-        privacyPolicy: privacyPolicyContent,
-        updatedAt: Date.now()
-      });
+      if (AUTH_GATE_ENABLED) {
+        // Save to Firestore (Primary)
+        await setDoc(doc(db, 'settings', 'content'), {
+          pricing: pricingContent,
+          privacyPolicy: privacyPolicyContent,
+          updatedAt: Date.now()
+        });
+      }
 
-      // Also try to save to server for local dev persistence
-      fetch('/api/save-content', {
+      // Save to local server endpoint
+      const res = await fetch('/api/save-content', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pricing: pricingContent, privacyPolicy: privacyPolicyContent })
-      }).catch(err => console.warn("Failed to save to local server, but Firestore was updated:", err));
+      });
+      if (!res.ok && !AUTH_GATE_ENABLED) {
+        throw new Error('Failed to save content locally');
+      }
 
       setIsEditingContent(false);
-      alert("Content saved successfully to cloud storage!");
+      alert(AUTH_GATE_ENABLED ? "Content saved successfully to cloud storage!" : "Content saved successfully!");
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, contentPath);
-      alert("Failed to save content to cloud storage. Check permissions.");
+      if (AUTH_GATE_ENABLED) {
+        handleFirestoreError(error, OperationType.WRITE, contentPath);
+      } else {
+        console.error("Error saving content:", error);
+      }
+      alert("Failed to save content. Check permissions.");
     }
   };
 
@@ -975,7 +1000,7 @@ export default function App() {
     };
     getFingerprint();
   }, []);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(AUTH_GATE_ENABLED);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showInstallBanner, setShowInstallBanner] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -1104,6 +1129,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!AUTH_GATE_ENABLED) return;
     const checkRedirect = async () => {
       try {
         const result = await getRedirectResult(auth);
@@ -1134,6 +1160,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!AUTH_GATE_ENABLED) {
+      setIsAuthReady(true);
+      setIsLoading(false);
+      return;
+    }
     const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setIsAuthReady(true);
@@ -1142,6 +1173,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!AUTH_GATE_ENABLED) {
+      try {
+        const raw = localStorage.getItem('auramd_local_usage_v1');
+        const currentWeek = getStartOfWeek();
+        const parsed = raw ? JSON.parse(raw) : null;
+        const count = parsed && parsed.lastUsageDate === currentWeek ? Number(parsed.count || 0) : 0;
+        setUsageInfo({ count, limit: FREE_WEEKLY_LIMIT, isPremium: false });
+        setSubscriptionTier('free');
+      } catch {
+        setUsageInfo({ count: 0, limit: FREE_WEEKLY_LIMIT, isPremium: false });
+      }
+      return;
+    }
+
     if (!user) {
       setUsageInfo(null);
       setUsageMessage(null);
@@ -1205,6 +1250,36 @@ export default function App() {
 
   useEffect(() => {
     if (!isAuthReady) return;
+    if (!AUTH_GATE_ENABLED) {
+      try {
+        const raw = localStorage.getItem('auramd_local_patients_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const localPatients: PatientProfile[] = parsed.map((data: any) => {
+              let name = data.name;
+              let mrn = data.mrn;
+              let history = Array.isArray(data.history) ? data.history : JSON.parse(data.history || '[]');
+              let personalNotes = data.personalNotes || '';
+              if (privacyKey) {
+                if (isEncrypted(name)) name = decryptData(name, privacyKey);
+                if (isEncrypted(mrn)) mrn = decryptData(mrn, privacyKey);
+                if (typeof data.history === 'string' && isEncrypted(data.history)) {
+                  history = JSON.parse(decryptData(data.history, privacyKey));
+                }
+                if (isEncrypted(personalNotes)) personalNotes = decryptData(personalNotes, privacyKey);
+              }
+              return { ...data, name, mrn, history, personalNotes };
+            });
+            setPatients(localPatients);
+          }
+        }
+      } catch (e) {
+        console.error('Error loading local patients:', e);
+      }
+      setIsLoading(false);
+      return;
+    }
     if (!user) {
       setPatients([]);
       setIsLoading(false);
@@ -1258,6 +1333,15 @@ export default function App() {
 
   useEffect(() => {
     if (!isAuthReady) return;
+    if (!AUTH_GATE_ENABLED) {
+      try {
+        const raw = localStorage.getItem('auramd_local_library_v1');
+        setLibraryItems(raw ? JSON.parse(raw) : []);
+      } catch {
+        setLibraryItems([]);
+      }
+      return;
+    }
     if (!user) {
       setLibraryItems([]);
       return;
@@ -1492,7 +1576,14 @@ export default function App() {
   };
 
   const saveLibraryItemsToFirestore = async (newItems: any[]) => {
-    if (!user) return;
+    if (!AUTH_GATE_ENABLED || !user) {
+      try {
+        localStorage.setItem('auramd_local_library_v1', JSON.stringify(newItems));
+      } catch (error) {
+        console.error("Error saving local library items:", error);
+      }
+      return;
+    }
     try {
       await setDoc(doc(db, 'settings', `libraryItems_${user.uid}`), { items: newItems });
     } catch (error) {
@@ -1734,7 +1825,41 @@ export default function App() {
   };
 
   const savePatientToFirestore = async (patient: PatientProfile) => {
-    if (!user) return;
+    if (!AUTH_GATE_ENABLED || !user) {
+      try {
+        let name = patient.name;
+        let mrn = patient.mrn || '';
+        let historyData: any = patient.history;
+        let personalNotes = patient.personalNotes || '';
+
+        if (isStrictHIPAAMode && privacyKey) {
+          name = encryptData(name, privacyKey);
+          mrn = encryptData(mrn, privacyKey);
+          historyData = encryptData(JSON.stringify(patient.history), privacyKey);
+          personalNotes = encryptData(personalNotes, privacyKey);
+        }
+
+        const record = {
+          ...patient,
+          name,
+          mrn,
+          history: historyData,
+          personalNotes,
+          updatedAt: Date.now(),
+          createdAt: patient.createdAt || Date.now(),
+        };
+        const raw = localStorage.getItem('auramd_local_patients_v1');
+        const existing = raw ? JSON.parse(raw) : [];
+        const list = Array.isArray(existing) ? existing : [];
+        const idx = list.findIndex((p: any) => p.id === patient.id);
+        if (idx >= 0) list[idx] = record;
+        else list.push(record);
+        localStorage.setItem('auramd_local_patients_v1', JSON.stringify(list));
+      } catch (error) {
+        console.error('Error saving local patient:', error);
+      }
+      return;
+    }
     try {
       let name = patient.name;
       let mrn = patient.mrn || '';
@@ -1771,7 +1896,21 @@ export default function App() {
   };
 
   const deletePatientFromFirestore = async (id: string) => {
-    if (!user) return;
+    if (!AUTH_GATE_ENABLED || !user) {
+      try {
+        const raw = localStorage.getItem('auramd_local_patients_v1');
+        const existing = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(existing)) {
+          localStorage.setItem(
+            'auramd_local_patients_v1',
+            JSON.stringify(existing.filter((p: any) => p.id !== id))
+          );
+        }
+      } catch (error) {
+        console.error('Error deleting local patient:', error);
+      }
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'patients', id));
     } catch (error) {
@@ -1816,7 +1955,7 @@ export default function App() {
   };
 
   const clearPatientHistory = async (patientId: string) => {
-    if (!user) return;
+    if (AUTH_GATE_ENABLED && !user) return;
     if (!window.confirm('Are you sure you want to clear this patient\'s history? This cannot be undone.')) return;
     try {
       let updatedPatientToSave: PatientProfile | undefined;
@@ -1933,6 +2072,30 @@ export default function App() {
   };
 
   const handleAIOperation = async (operation: () => Promise<void>) => {
+    if (!AUTH_GATE_ENABLED) {
+      const currentWeek = getStartOfWeek();
+      let currentCount = 0;
+      try {
+        const raw = localStorage.getItem('auramd_local_usage_v1');
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && parsed.lastUsageDate === currentWeek) {
+          currentCount = Number(parsed.count || 0);
+        }
+      } catch {}
+
+      await operation();
+
+      const nextCount = currentCount + 1;
+      try {
+        localStorage.setItem(
+          'auramd_local_usage_v1',
+          JSON.stringify({ lastUsageDate: currentWeek, count: nextCount })
+        );
+      } catch {}
+      setUsageInfo({ count: nextCount, limit: FREE_WEEKLY_LIMIT, isPremium: false });
+      return;
+    }
+
     const trackingUserId = user ? user.uid : null;
     
     let usageAllowed = true;
@@ -2838,7 +3001,7 @@ Generated by AuraMD Ambient Pilot
     setAuthError("Google Sign-In is temporarily disabled. Please use email/password.");
   };
 
-  if (!user) {
+  if (AUTH_GATE_ENABLED && !user) {
     return (
       <div className="min-h-screen bg-[#121417] flex flex-col items-center justify-center p-4 relative overflow-hidden">
         {/* Animated Background Elements */}
@@ -3395,7 +3558,7 @@ Generated by AuraMD Ambient Pilot
                           </div>
                           <div className="text-xs whitespace-nowrap overflow-hidden flex-1 text-left">
                             <p className="font-bold text-white truncate">{user?.displayName || 'Physician'}</p>
-                            <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email}</p>
+                            <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email || 'Local Workspace'}</p>
                           </div>
                         </div>
 
@@ -3472,13 +3635,15 @@ Generated by AuraMD Ambient Pilot
 
                         {/* Logout & Footer */}
                         <div className="pt-2 border-t border-[#2c3137]">
-                          <button 
-                            onClick={() => { setIsBottomMenuOpen(false); signOut(auth); }}
-                            className="w-full py-2.5 px-3 bg-[#1e2226] hover:bg-red-500/10 text-[#ffffff] hover:text-red-400 rounded-xl transition-all font-bold text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 border border-[#2c3137] hover:border-red-500/30"
-                          >
-                            <LogOut className="w-3.5 h-3.5" />
-                            Sign Out
-                          </button>
+                          {user && (
+                            <button 
+                              onClick={() => { setIsBottomMenuOpen(false); signOut(auth); }}
+                              className="w-full py-2.5 px-3 bg-[#1e2226] hover:bg-red-500/10 text-[#ffffff] hover:text-red-400 rounded-xl transition-all font-bold text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 border border-[#2c3137] hover:border-red-500/30"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              Sign Out
+                            </button>
+                          )}
                           <div className="mt-3 text-[9px] text-[#a1aab5] text-center space-y-1 opacity-60">
                             <p>Powered by Synapti-Flash Co AI</p>
                             <p className="flex items-center justify-center gap-1">
@@ -3539,7 +3704,7 @@ Generated by AuraMD Ambient Pilot
                   </div>
                   <div className="text-xs whitespace-nowrap overflow-hidden flex-1">
                     <p className="font-bold text-white truncate">{user?.displayName || 'Physician'}</p>
-                    <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email}</p>
+                    <p className="text-[#a1aab5] truncate text-[10px] font-medium">{user?.email || 'Local Workspace'}</p>
                   </div>
                 </div>
 
@@ -3598,13 +3763,15 @@ Generated by AuraMD Ambient Pilot
                       </button>
                     </div>
                   )}
-                  <button 
-                    onClick={() => signOut(auth)}
-                    className="w-full py-2 px-3 bg-[#1e2226] hover:bg-[#2c3137] text-[#ffffff] rounded-lg transition-colors font-medium text-[10px] flex items-center justify-center gap-2 border border-[#2c3137]"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-[#a1aab5]" />
-                    Sign Out
-                  </button>
+                  {user && (
+                    <button 
+                      onClick={() => signOut(auth)}
+                      className="w-full py-2 px-3 bg-[#1e2226] hover:bg-[#2c3137] text-[#ffffff] rounded-lg transition-colors font-medium text-[10px] flex items-center justify-center gap-2 border border-[#2c3137]"
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-[#a1aab5]" />
+                      Sign Out
+                    </button>
+                  )}
                   <div className="space-y-1">
                     <p>Powered by Synapti-Flash Co AI</p>
                     <p className="text-emerald-500/80 font-medium flex items-center justify-center gap-1">
