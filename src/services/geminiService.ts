@@ -10,6 +10,7 @@ import {
   PluginTestResult,
 } from "../types";
 import { loadAIPluginSettings } from "./pluginSettingsService";
+import { getAuthHeaders } from "./authService";
 
 export interface ExtractedClinicalData {
   labs: Partial<ClinicalLabs>;
@@ -71,7 +72,10 @@ async function postAI<T>(endpoint: string, payload: Record<string, any>): Promis
   const pluginSettings = loadAIPluginSettings();
   const response = await fetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
     body: JSON.stringify({ ...payload, pluginSettings }),
   });
 
@@ -188,7 +192,10 @@ export const testAIPlugin = async (
   try {
     const response = await fetch("/api/ai/test", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
       body: JSON.stringify({ provider, model }),
     });
 

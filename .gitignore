@@ -6,3 +6,4 @@ coverage/
 *.log
 .env*
 !.env.example
+auramd_users.json

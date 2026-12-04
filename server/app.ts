@@ -20,12 +20,14 @@ import {
   handleTestPlugin,
 } from "./aiProvider.js";
 import { setupMcpRoutes } from "./mcpServer.js";
+import { requireSessionAuth, setupAuthRoutes } from "./auth.js";
 
 export function createApiApp(): Express {
   const app = express();
 
   app.set("trust proxy", true);
-  app.use(cors());
+  // Scope wildcard CORS strictly to public/MCP/OpenAPI endpoints (never authenticated session routes)
+  app.use(["/mcp", "/oauth", "/.well-known", "/api/v1", "/api/health"], cors());
   app.use(express.json({ limit: "25mb" }));
 
   // Log API & MCP requests
@@ -45,8 +47,14 @@ export function createApiApp(): Express {
     res.json({ status: "ok" });
   });
 
+  // Mount formal clinician authentication routes
+  setupAuthRoutes(app);
+
   // Mount AuraMD Remote Model Context Protocol (MCP), OAuth 2.1, and REST endpoints
   setupMcpRoutes(app);
+
+  // Protect internal AI proxy endpoints with server-verified session auth
+  app.use("/api/ai", requireSessionAuth);
 
   // Multi-provider AI Plugin Proxy Routes (Gemini, Claude, ChatGPT)
   app.post("/api/ai/extract-notes", async (req, res) => {
@@ -230,7 +238,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post("/api/save-content", (req, res) => {
+  app.post("/api/save-content", requireSessionAuth, (req, res) => {
     const { pricing, privacyPolicy } = req.body;
     const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
     const contentPath = isServerless

@@ -25,6 +25,7 @@ import {
   Globe,
   Lock,
 } from 'lucide-react';
+import { getAuthHeaders } from '../services/authService';
 import {
   AIPluginSettings,
   AIProviderId,
@@ -123,7 +124,7 @@ export default function PluginSettingsView({
       .then((d) => setQuotaInfo(d))
       .catch(() => {});
 
-    fetch('/api/tokens')
+    fetch('/api/tokens', { headers: getAuthHeaders() })
       .then((r) => r.json())
       .then((d) => {
         if (d.tokens) setTokenList(d.tokens);
@@ -219,7 +220,7 @@ export default function PluginSettingsView({
     try {
       const res = await fetch('/api/tokens', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ label: newTokenLabel.trim() }),
       });
       const data = await res.json();
@@ -227,7 +228,7 @@ export default function PluginSettingsView({
         setCreatedRawToken(data.token);
         setNewTokenLabel('');
         // Refresh token list
-        const refreshed = await fetch('/api/tokens').then((r) => r.json());
+        const refreshed = await fetch('/api/tokens', { headers: getAuthHeaders() }).then((r) => r.json());
         if (refreshed.tokens) setTokenList(refreshed.tokens);
       }
     } finally {
@@ -236,8 +237,8 @@ export default function PluginSettingsView({
   };
 
   const handleRevokeToken = async (id: string) => {
-    await fetch(`/api/tokens/${id}`, { method: 'DELETE' });
-    const refreshed = await fetch('/api/tokens').then((r) => r.json());
+    await fetch(`/api/tokens/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+    const refreshed = await fetch('/api/tokens', { headers: getAuthHeaders() }).then((r) => r.json());
     if (refreshed.tokens) setTokenList(refreshed.tokens);
   };
 

@@ -12,6 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { requireSessionAuth } from './auth.js';
 import {
   verifyBearerToken,
   checkAndConsumeQuota,
@@ -900,7 +901,7 @@ export function setupMcpRoutes(app: Express): void {
   });
 
   // 5. In-App Token Management Endpoints
-  app.get('/api/tokens', (req: Request, res: Response) => {
+  app.get('/api/tokens', requireSessionAuth, (req: Request, res: Response) => {
     const tokens = listPhysicianTokens();
     res.json({
       defaultClinicToken: DEFAULT_CLINIC_TOKEN,
@@ -908,7 +909,7 @@ export function setupMcpRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/tokens', (req: Request, res: Response) => {
+  app.post('/api/tokens', requireSessionAuth, (req: Request, res: Response) => {
     const { label } = req.body || {};
     const created = createPhysicianToken(
       'physician_clinic_primary',
@@ -917,7 +918,7 @@ export function setupMcpRoutes(app: Express): void {
     res.json(created);
   });
 
-  app.delete('/api/tokens/:id', (req: Request, res: Response) => {
+  app.delete('/api/tokens/:id', requireSessionAuth, (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const success = typeof id === 'string' ? revokePhysicianToken(id) : false;
